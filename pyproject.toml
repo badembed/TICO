@@ -21,6 +21,16 @@ dependencies = [
 pt2-to-circle = "tico.pt2_to_circle:main"
 tico-circle = "tico.circle.cli.main:main"
 
+[dependency-groups]
+experiments = [
+    "accelerate",
+    "datasets==5.0.1",
+    "huggingface-hub",
+    "ipykernel",
+    "sentencepiece",
+    "transformers==5.18.0",
+]
+
 [tool.setuptools]
 # Automatic package discovery (replaces the old find_packages role)
 packages = {find = {include = ["tico*"]}}
