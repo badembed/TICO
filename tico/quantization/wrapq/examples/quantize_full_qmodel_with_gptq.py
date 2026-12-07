@@ -137,6 +137,13 @@ def build_parser() -> argparse.ArgumentParser:
         "--model", type=str, required=True, help="HF repo name or local path."
     )
     parser.add_argument(
+        "--num_blocks",
+        type=int,
+        default=None,
+        help="Keep only the first N decoder blocks for calibration and evaluation. "
+        "Defaults to the full model.",
+    )
+    parser.add_argument(
         "--device",
         type=str,
         default="cuda" if torch.cuda.is_available() else "cpu",
@@ -3982,6 +3989,8 @@ def get_ptq_model_name(model, args):
     model_name = model.config.name_or_path.replace("/", "_")
 
     parts: list[str] = [f"PTQ_{model_name}"]
+    if args.num_blocks is not None:
+        parts.append(f"blocks{args.num_blocks}")
 
     # --- Preprocessing / algorithm flags -----------------------------------
     if not args.no_spinquant:
@@ -4232,9 +4241,21 @@ def load_model_and_tokenizer(args, dtype: torch.dtype):
         token=args.hf_token,
         cache_dir=args.cache_dir,
         #device_map=dev_map,
-    ).eval().to(args.device)
+    ).eval()
 
-    return model, tokenizer
+    if args.num_blocks is not None:
+        layers = model.model.layers
+        total_blocks = len(layers)
+        if not 1 <= args.num_blocks <= total_blocks:
+            raise ValueError(
+                f"--num_blocks must be between 1 and {total_blocks}, "
+                f"got {args.num_blocks}."
+            )
+        model.model.layers = layers[: args.num_blocks]
+        model.config.num_hidden_layers = args.num_blocks
+        print(f"Using the first {args.num_blocks} of {total_blocks} decoder blocks.")
+
+    return model.to(args.device), tokenizer
 
 
 def apply_spinquant(model, args):

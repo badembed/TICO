@@ -17,6 +17,7 @@ Cases:
   spq-smse-for-gptq-128
 
 Example: ./run_ppl_782.sh --case joint-mse-256 --device cuda
+Quick check: ./run_ppl_782.sh --case joint-mse-256 --num_blocks 2 --nsamples_for_qcalibration 16 --skip_fp32_ppl
 EOF
 }
 
