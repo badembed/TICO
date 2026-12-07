@@ -105,7 +105,7 @@ DTYPE_MAP = {
 }
 
 # Hardcoded dataset settings
-DATASET_NAME = "wikitext"
+DATASET_NAME = "Salesforce/wikitext"
 DATASET_CONFIG = "wikitext-2-raw-v1"
 TRAIN_SPLIT = "train"
 TEST_SPLIT = "test"
@@ -494,12 +494,17 @@ def build_parser() -> argparse.ArgumentParser:
         help="tasks to be evaluated using lm_eval, e.g. `winogrande,arc_easy,arc_challenge,openbookqa,mmlu_pro,ifeval,bbh`",
     )
     parser.add_argument(
+        "--skip_fp32_ppl",
+        action="store_true",
+        help="Skip perplexity evaluation of the original model before quantization.",
+    )
+    parser.add_argument(
         "--eval_calib_ppl",
         action="store_true",
         help=(
             "Compute perplexity on the calibration dataset (the same samples used "
             "for GPTQ/PTQ calibration) for both the original and quantized models. "
-            "Useful for checking how well the model fits its calibration data."
+            "The original model is skipped with --skip_fp32_ppl."
         ),
     )
     parser.add_argument(
@@ -4302,28 +4307,29 @@ def evaluate_original_model(
     """
     Evaluate the original floating-point model before quantization.
     """
-    print("\nCalculating original perplexities …")
-    enc = tokenizer("\n\n".join(dataset_test["text"]), return_tensors="pt")
-    ppl_fp32 = perplexity(
-        model,
-        enc,
-        device,
-        max_length=args.max_seq_len,
-        stride=args.max_seq_len,
-    )
-
-    print("\n┌── Wikitext-2 test perplexity ─────────────")
-    print(f"│ FP32 : {ppl_fp32:8.2f}")
-    print("└───────────────────────────────────────────")
-
-    if args.eval_calib_ppl and calib_inputs is not None:
-        print("\nCalculating perplexity on calibration dataset …")
-        ppl_calib = evaluate_ppl_on_calib_inputs(
-            model, calib_inputs, device, no_tqdm=args.no_tqdm
+    if not args.skip_fp32_ppl:
+        print("\nCalculating original perplexities …")
+        enc = tokenizer("\n\n".join(dataset_test["text"]), return_tensors="pt")
+        ppl_fp32 = perplexity(
+            model,
+            enc,
+            device,
+            max_length=args.max_seq_len,
+            stride=args.max_seq_len,
         )
-        print("\n┌── Calibration perplexity ─────────────────")
-        print(f"│ FP32 : {ppl_calib:8.2f}")
+
+        print("\n┌── Wikitext-2 test perplexity ─────────────")
+        print(f"│ FP32 : {ppl_fp32:8.2f}")
         print("└───────────────────────────────────────────")
+
+        if args.eval_calib_ppl and calib_inputs is not None:
+            print("\nCalculating perplexity on calibration dataset …")
+            ppl_calib = evaluate_ppl_on_calib_inputs(
+                model, calib_inputs, device, no_tqdm=args.no_tqdm
+            )
+            print("\n┌── Calibration perplexity ─────────────────")
+            print(f"│ FP32 : {ppl_calib:8.2f}")
+            print("└───────────────────────────────────────────")
 
     if args.eval_tasks is not None:
         results = evaluate_llm_on_tasks(
