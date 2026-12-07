@@ -16,6 +16,12 @@ dependencies = [
     "torch",
     "pyyaml",
     "tqdm",
+    "numpy",
+    "datasets",
+    "transformers",
+    "scikit-learn",
+    "matplotlib",
+    "lm-eval",
 ]
 
 [project.scripts]
