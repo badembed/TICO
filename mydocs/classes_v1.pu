@@ -1,0 +1,126 @@
+@startuml
+skinparam classAttributeIconSize 0
+skinparam linetype ortho
+
+' === API & Registries ===
+class api <<module>> {
+  + prepare(module: torch.nn.Module, cfg)
+  + convert(model)
+}
+note left of api::prepare
+  quantizer = get_quantizer(cfg)
+  return quantizer.prepare(model)
+end note
+note left of api::convert
+  return quantizer.convert(model)
+end note
+
+class quantizer_registry <<module>> {
+  + REGISTRY: Dict[Type[BaseConfig], Type[BaseQuantizer]]
+  --
+  + register_quantizer(config_cls)
+  + get_quantizer(cfg)
+}
+note left of quantizer_registry::register_quantizer
+  @register_quantizer(PTQConfig)
+  class PTQQuantizer(BaseQuantizer)
+  @register_quantizer(GPTQConfig)
+  class GPTQQuantizer(BaseQuantizer)
+end note
+
+class registry <<module>> {
+  + register(fp_cls)
+  + lookup(fp_cls)
+}
+note right of registry::register
+  @register(nn.Linear)
+  class QuantLinear(QuantModuleBase)
+  @register(nn.ReLU)
+  class QuantReLU(QuantElementwise)
+end note
+
+' === Quantizers & Wrapping ===
+abstract class BaseQuantizer {
+  + {abstract} prepare(module: torch.nn.Module)
+  + {abstract} convert(model)
+}
+
+class PTQQuantizer {
+  - wrapper: PTQWrapHelper
+  - qcfg: PTQConfig
+  + prepare(module: torch.nn.Module)
+  + convert(model)
+}
+note right of PTQQuantizer::prepare
+  // Wrap tree according to strictness policy
+  model = self.wrapper.wrap_supported(model, self.qcfg)
+  model.enable_calibration()
+  return model
+end note
+note right of PTQQuantizer::convert
+  model.freeze_qparams()
+  return model
+end note
+
+class PTQWrapHelper {
+  + wrap_supported(module: nn.Module, qcfg)
+  + try_wrap(module: nn.Module)
+}
+
+class PTQWrapper {
+  + forward(x)
+  + get_observer()
+}
+
+' === Quantized Modules ===
+abstract class QuantModuleBase {
+  # _mode: Mode
+  # module: nn.Module
+  # obs_act_out: ObserverBase
+  + enable_calibration()
+  + freeze_qparams()
+  + prepare_stage2()
+  + _fq(x)
+  + get_observer(name)
+  + _make_obs(name)
+}
+note right of QuantModuleBase::freeze_qparams
+  self._mode = Mode.QUANT
+  for obs in self._all_observers():
+      obs.enabled = False
+      obs.compute_qparams()
+end note
+note right of QuantModuleBase::_fq
+  output = self.module(x)
+  if self._mode is Mode.CALIB:
+      self.obs_act_out.collect(output)
+      return output
+  elif self._mode is Mode.QUANT:
+      return self.obs_act_out.fake_quant(output)
+end note
+
+class QuantLinear {
+  + forward(x)
+  + enable_calibration()
+}
+
+' === Observers ===
+abstract class ObserverBase {
+  + enabled: bool
+  + {abstract} collect(x)
+  + {abstract} fake_quant(x)
+  + {abstract} compute_qparams()
+}
+
+abstract class AffineObserverBase {
+  + compute_qparams()
+  + fake_quant(x)
+}
+
+class MinMaxObserver {
+  - _update_stats(x)
+}
+
+api ..> BaseQuantizer : calls prepare() / convert()
+
+@enduml
