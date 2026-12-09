@@ -1696,6 +1696,113 @@ class LlamaGPTQQuantizer(BaseQuantizer):
         return outs
 
     @torch.no_grad()
+    def convert_simplified(self, model: torch.nn.Module) -> torch.nn.Module:
+        """Apply classic weight-only GPTQ to a plain LLaMA model in place.
+
+        Call this instance's ``prepare()`` and feed calibration batches first.
+        Use ``LlamaGPTQConfig(sequential=False)`` to collect inputs for all
+        Linear projections in a decoder block in a single pass per batch.
+        """
+        config = self.config
+        assert isinstance(config, LlamaGPTQConfig)
+        config.validate()
+        if self._is_ptq_wrapped(model) or any(
+            (
+                config.sequential,
+                config.gptq_v2,
+                config.use_orig_model_inference,
+                config.parallel_workers,
+                config.double_precision,
+                config.use_subgroup_runner,
+                config.quantize_lm_head,
+                config.quantize_rotate_lm_head,
+                config.mse is not None,
+                config.sensitivity is not None,
+                config.sample_weights is not None,
+                config.saturation_threshold is not None,
+                config.adaptive_percdamp,
+                config.use_iterate,
+            )
+        ):
+            raise ValueError(
+                "convert_simplified() expects a plain LLaMA model and classic "
+                "GPTQ settings with sequential=False. Use convert() for other modes."
+            )
+
+        layers = self._get_decoder_layers(model)
+        first_layer = layers[0]
+        if (
+            self._first_layer_ref is not first_layer
+            or self._orig_model_forward is None
+            or self._orig_layer_forward is None
+            or not self.cache_args
+        ):
+            raise RuntimeError("Call prepare() and feed calibration batches first.")
+
+        model.forward = self._orig_model_forward
+        first_layer.forward = self._orig_layer_forward
+        module_names = {module: name for name, module in model.named_modules()}
+        quantizers = {}
+
+        def input_hook(solver: GPTQ):
+            def collect_input(_module, args, _output):
+                solver.add_batch(args[0])
+
+            return collect_input
+
+        for layer in layers:
+            device = next(layer.parameters()).device
+
+            def run_batch(batch_idx):
+                args = gather_single_batch_from_list(self.cache_args, batch_idx)
+                kwargs = gather_single_batch_from_dict(self.cache_kwargs, batch_idx)
+                return layer(
+                    *move_to_device(args, device), **move_to_device(kwargs, device)
+                )
+
+            solvers = {}
+            for local_name, linear in find_layers(layer).items():
+                full_name = module_names[linear]
+                solver = GPTQ(linear, layer_name=full_name)
+                solver.quantizer.configure(
+                    bits=self._resolve_weight_bits(
+                        config, full_module_name=full_name, local_module_name=local_name
+                    ),
+                    perchannel=config.perchannel,
+                    sym=config.symmetric,
+                )
+                solvers[full_name] = solver
+
+            handles = [
+                solver.layer.register_forward_hook(input_hook(solver))
+                for solver in solvers.values()
+            ]
+            try:
+                for batch_idx in range(self.num_batches):
+                    run_batch(batch_idx)
+            finally:
+                for handle in handles:
+                    handle.remove()
+
+            for name, solver in solvers.items():
+                solver.fasterquant(
+                    percdamp=config.percdamp,
+                    groupsize=config.groupsize,
+                    actorder=config.actorder,
+                    static_groups=config.static_groups,
+                    actorder_precision=config.actorder_precision,
+                )
+                quantizers[name] = solver.quantizer
+                solver.free()
+
+            for batch_idx in range(self.num_batches):
+                output = run_batch(batch_idx)
+                hidden_states = output[0] if isinstance(output, tuple) else output
+                self.cache_args[0][batch_idx] = move_to_cpu(hidden_states)
+
+        return self.finalize(model, quantizers)
+
+    @torch.no_grad()
     def convert(self, model):
         """
         Perform GPTQ quantization using cached first-layer inputs.

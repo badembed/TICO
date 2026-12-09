@@ -12,16 +12,20 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import copy
 import os
 import unittest
 
 import tico
 import torch
+from transformers import LlamaConfig, LlamaForCausalLM
 
 from tico.quantization import convert, prepare
+from tico.quantization.algorithm.gptq.llama_quantizer import LlamaGPTQQuantizer
 from tico.quantization.algorithm.gptq.quantizer import GPTQQuantizer
 from tico.quantization.algorithm.gptq.utils import SensitivityCalibrator
 from tico.quantization.config.gptq import GPTQConfig
+from tico.quantization.config.llama_gptq import LlamaGPTQConfig
 from tico.quantization.config.ptq import PTQConfig
 from tico.quantization.evaluation.evaluate import BACKEND, evaluate
 
@@ -296,6 +300,55 @@ class NormConv3DWithLogits(torch.nn.Module):
 
 
 class GPTQTest(unittest.TestCase):
+    def test_llama_convert_simplified_matches_classic_gptq(self):
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(42)
+            model = LlamaForCausalLM(
+                LlamaConfig(
+                    vocab_size=32,
+                    hidden_size=16,
+                    intermediate_size=32,
+                    num_hidden_layers=2,
+                    num_attention_heads=2,
+                    num_key_value_heads=2,
+                    use_cache=True,
+                )
+            ).eval()
+            batches = [torch.randint(0, 32, (1, 8)) for _ in range(3)]
+
+        original_q_weights = [
+            block.self_attn.q_proj.weight.detach().clone()
+            for block in model.model.layers
+        ]
+        reference = copy.deepcopy(model)
+        config = LlamaGPTQConfig(weight_bits=4, sequential=False, show_progress=False)
+        simple_quantizer = LlamaGPTQQuantizer(config)
+        reference_quantizer = LlamaGPTQQuantizer(config)
+        with torch.no_grad():
+            for quantizer, target in (
+                (simple_quantizer, model),
+                (reference_quantizer, reference),
+            ):
+                prepared = quantizer.prepare(target)
+                for input_ids in batches:
+                    self.assertIsNone(prepared(input_ids))
+
+            self.assertIs(simple_quantizer.convert_simplified(model), model)
+            reference_quantizer.convert(reference)
+            self.assertTrue(torch.isfinite(model(batches[0]).logits).all())
+
+        self.assertTrue(model.config.use_cache)
+        self.assertEqual(len(model.quantizers), 14)
+        for block, original_weight in zip(
+            model.model.layers, original_q_weights, strict=True
+        ):
+            self.assertFalse(
+                torch.equal(block.self_attn.q_proj.weight, original_weight)
+            )
+        torch.testing.assert_close(
+            model.state_dict(), reference.state_dict(), rtol=0, atol=0
+        )
+
     def test_gptq_config_validate_weight_bits_overrides(self):
         conf = GPTQConfig(weight_bits=4, weight_bits_overrides={"m.1": 8})
         conf.validate()
