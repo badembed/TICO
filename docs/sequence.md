@@ -127,3 +127,30 @@ def _fq(self, x, obs: ObserverBase, **kwargs):
 
 + The operation itself now runs on quantized data.
 + ...
+
+---
+
+```
+prepared: PTQWrapper → QuantLlamaForCausalLM
+├── model: PTQWrapper → QuantLlamaModel
+│   ├── embed_tokens: PTQWrapper → QuantEmbedding
+│   ├── layers: ModuleList
+│   │   ├── [0]: PTQWrapper → QuantLlamaDecoderLayer
+│   │   │   ├── input_layernorm: PTQWrapper → QuantRMSNorm
+│   │   │   ├── self_attn: PTQWrapper → QuantLlamaAttention
+│   │   │   │   ├── q_proj: PTQWrapper → QuantLinear
+│   │   │   │   ├── k_proj: PTQWrapper → QuantLinear
+│   │   │   │   ├── v_proj: PTQWrapper → QuantLinear
+│   │   │   │   └── o_proj: PTQWrapper → QuantLinear
+│   │   │   ├── post_attention_layernorm: PTQWrapper → QuantRMSNorm
+│   │   │   └── mlp: PTQWrapper → QuantLlamaMLP
+│   │   │       ├── gate_proj: PTQWrapper → QuantLinear
+│   │   │       ├── up_proj: PTQWrapper → QuantLinear
+│   │   │       ├── act_fn: PTQWrapper → QuantSiLU
+│   │   │       └── down_proj: PTQWrapper → QuantLinear
+│   │   └── ... other layers ...
+│   └── norm: PTQWrapper → QuantRMSNorm
+└── lm_head: PTQWrapper → QuantLinear
+```
+
+
