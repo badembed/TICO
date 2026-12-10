@@ -1803,6 +1803,178 @@ class LlamaGPTQQuantizer(BaseQuantizer):
         return self.finalize(model, quantizers)
 
     @torch.no_grad()
+    def convert_simplified_gptq_plus_ptq(
+        self, model: torch.nn.Module
+    ) -> torch.nn.Module:
+        """Run classic GPTQ followed by one pass of activation PTQ per block.
+
+        Prepare LLaMA with PTQ first, then call this quantizer's ``prepare()``
+        and feed calibration batches. Use ``LlamaGPTQConfig(sequential=False)``
+        and affine projection weight observers with the same bit widths as GPTQ.
+        """
+        if not isinstance(model, PTQWrapper):
+            raise ValueError("Prepare LLaMA with PTQ before joint conversion.")
+        config = self.config
+        assert isinstance(config, LlamaGPTQConfig)
+        if config.groupsize != -1:
+            raise ValueError("Simplified joint conversion requires groupsize=-1.")
+        if any(
+            hasattr(observer, "prepare_stage2")
+            and not getattr(observer, "max_merge", True)
+            for _, observer in model.named_observers()
+        ):
+            raise ValueError("Simplified joint conversion requires single-pass PTQ.")
+        config.validate()
+        if any(
+            (
+                config.sequential,
+                config.gptq_v2,
+                config.use_orig_model_inference,
+                config.parallel_workers,
+                config.double_precision,
+                config.use_subgroup_runner,
+                config.quantize_lm_head,
+                config.quantize_rotate_lm_head,
+                config.mse is not None,
+                config.sensitivity is not None,
+                config.sample_weights is not None,
+                config.saturation_threshold is not None,
+                config.adaptive_percdamp,
+                config.use_iterate,
+            )
+        ):
+            raise ValueError(
+                "Simplified joint conversion expects classic GPTQ settings with "
+                "sequential=False. Use convert() for other modes."
+            )
+
+        layers = self._get_decoder_layers(model)
+        first_layer = layers[0]
+        if (
+            self._first_layer_ref is not first_layer
+            or self._orig_model_forward is None
+            or self._orig_layer_forward is None
+            or not self.cache_args
+        ):
+            raise RuntimeError("Call prepare() and feed calibration batches first.")
+
+        model.forward = self._orig_model_forward
+        first_layer.forward = self._orig_layer_forward
+        module_names = {module: name for name, module in model.named_modules()}
+        quantizers = {}
+        weight_observers = {}
+
+        self._calibrate_embed_tokens_ptq(model)
+
+        def load_weight_qparams(observers):
+            for name, observer in observers.items():
+                quantizer = quantizers[name]
+                # GPTQ uses unsigned codes. Translate the zero point to the PTQ range.
+                observer.load_qparams(
+                    quantizer.scale.flatten(),
+                    quantizer.zero.flatten() + observer.dtype.qmin,
+                    lock=True,
+                )
+
+        def input_hook(solver: GPTQ):
+            def collect_input(_module, args, _output):
+                solver.add_batch(args[0])
+
+            return collect_input
+
+        for layer in layers:
+            device = next(layer.parameters()).device
+
+            def run_batch(batch_idx):
+                args = gather_single_batch_from_list(self.cache_args, batch_idx)
+                kwargs = gather_single_batch_from_dict(self.cache_kwargs, batch_idx)
+                return layer(
+                    *move_to_device(args, device), **move_to_device(kwargs, device)
+                )
+
+            projections = self._find_ptq_layers(layer, layers=[QuantLinear])
+            if not projections:
+                raise ValueError("Decoder block has no PTQ-wrapped Linear projections.")
+            solvers = {}
+            block_weight_observers = {}
+            for local_name, projection in projections.items():
+                full_name = self.remove_wrapped_substrings(module_names[projection])
+                bits = self._resolve_weight_bits(
+                    config,
+                    full_module_name=full_name,
+                    local_module_name=local_name,
+                )
+                observer = projection.obs_weight
+                if (
+                    not isinstance(observer, AffineObserverBase)
+                    or observer.dtype.bits != bits
+                    or observer.channel_axis != 0
+                    or (observer.qscheme.is_symmetric() and not config.symmetric)
+                ):
+                    raise ValueError(
+                        f"{full_name} needs a compatible per-channel affine "
+                        f"PTQ weight observer at {bits} bits."
+                    )
+                block_weight_observers[full_name] = observer
+                solver = GPTQ(projection.module, layer_name=full_name)
+                solver.quantizer.configure(
+                    bits=bits,
+                    perchannel=config.perchannel,
+                    sym=config.symmetric,
+                )
+                solvers[full_name] = projection, solver
+
+            # Collect the inputs to the projection wrappers before changing weights.
+            handles = [
+                projection.register_forward_hook(input_hook(solver))
+                for projection, solver in solvers.values()
+            ]
+            try:
+                for batch_idx in range(self.num_batches):
+                    run_batch(batch_idx)
+            finally:
+                for handle in handles:
+                    handle.remove()
+
+            for name, (_, solver) in solvers.items():
+                solver.fasterquant(
+                    percdamp=config.percdamp,
+                    groupsize=config.groupsize,
+                    actorder=config.actorder,
+                    static_groups=config.static_groups,
+                    actorder_precision=config.actorder_precision,
+                )
+                quantizers[name] = solver.quantizer
+                solver.free()
+
+            # Calibrate activations with the GPTQ weights and apply both grids.
+            layer.enable_calibration()
+            for batch_idx in range(self.num_batches):
+                run_batch(batch_idx)
+            layer.freeze_qparams()
+            load_weight_qparams(block_weight_observers)
+            weight_observers.update(block_weight_observers)
+
+            # Carry the block's quantized outputs into the next block.
+            for batch_idx in range(self.num_batches):
+                output = run_batch(batch_idx)
+                hidden_states = output[0] if isinstance(output, tuple) else output
+                self.cache_args[0][batch_idx] = move_to_cpu(hidden_states)
+
+        self._calibrate_norm_lm_head_ptq(model)
+        model.freeze_qparams()
+        # Freezing the full tree recomputes weight grids, so restore the GPTQ grids.
+        load_weight_qparams(weight_observers)
+
+        if self.orig_use_cache is not None:
+            self._get_config(model).use_cache = self.orig_use_cache
+        self.cache_args.clear()
+        self.cache_kwargs.clear()
+        self.num_batches = 0
+        model.quantizers = quantizers
+        return model
+
+    @torch.no_grad()
     def convert(self, model):
         """
         Perform GPTQ quantization using cached first-layer inputs.
