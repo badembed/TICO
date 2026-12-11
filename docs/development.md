@@ -458,6 +458,32 @@ The main conversion pipeline writes these stage snapshots when applicable:
 Graph rendering uses `pydot` and Graphviz. The output directory is session-scoped; do
 not commit generated images.
 
+### Full FX graph after each pass
+
+```bash
+TICO_FX_PASS_DUMP_DIR=.tico_tmp/fx ./ccex test -k add
+# Or set the same environment variable when running your conversion script.
+```
+
+Each conversion writes to a separate `run_*` subdirectory under the requested
+directory. The numbered text files contain the input FX graph, a snapshot after
+each completed pass invocation, and a snapshot after PyTorch decomposition.
+Passes revisited by the `RESTART` strategy receive separate files, including
+invocations that report `modified=False`.
+
+Each `.txt` snapshot lists the nodes and their operands, the graph signature,
+symbolic range constraints, and available shape, dtype, and quantization metadata.
+Tensor arguments and metadata appear as shape and dtype summaries.
+
+Open the matching `.py` listing for Python syntax highlighting and shape and dtype
+annotations. PyTorch adds quantization comments when its `print_readable()` supports
+extra metadata. The `.txt` snapshot shows the qparams attached to each node.
+Capturing every invocation can produce many files for a large graph.
+
+Python listings include source locations by default. Set
+`TICO_FX_PASS_DUMP_SOURCE=0` to hide the source file, line number, and code snippet
+while keeping quantization comments.
+
 ### Circle artifact inspection
 
 ```bash

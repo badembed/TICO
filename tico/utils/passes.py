@@ -15,7 +15,7 @@
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from enum import Enum
-from typing import List
+from typing import Callable, List, Optional
 
 from torch.export import ExportedProgram
 
@@ -51,7 +51,12 @@ class PassManager:
         self.passes: List[PassBase] = passes
         self.strategy: PassStrategy = strategy
 
-    def run(self, exported_program: ExportedProgram):
+    def run(
+        self,
+        exported_program: ExportedProgram,
+        *,
+        after_pass: Optional[Callable[[ExportedProgram, str, int, bool], None]] = None,
+    ):
         MAXIMUM_STEP_COUNT = 1000
         step = 0
         while True:
@@ -63,6 +68,13 @@ class PassManager:
                     exported_program.graph_signature.get_replace_hook()
                 ):
                     result = _pass.call(exported_program)
+                if after_pass is not None:
+                    after_pass(
+                        exported_program,
+                        type(_pass).__name__,
+                        step + 1,
+                        result.modified,
+                    )
                 modified = modified or result.modified
                 if modified and self.strategy == PassStrategy.RESTART:
                     break

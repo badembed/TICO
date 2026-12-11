@@ -14,6 +14,7 @@
 
 import operator
 import os
+from functools import partial
 from typing import Any, Dict, Optional, Tuple
 
 import torch
@@ -90,7 +91,7 @@ from tico.serialize.circle_serializer import build_circle_bytes, build_circle_mo
 from tico.serialize.operators.node_visitor import get_support_targets
 from tico.utils import logging
 from tico.utils.errors import NotYetSupportedError
-from tico.utils.graph import save_fx_graph_as_png
+from tico.utils.graph import FXGraphDumper, save_fx_graph_as_png
 from tico.utils.model import CircleModel
 from tico.utils.passes import PassBase, PassManager
 from tico.utils.trace_decorators import (
@@ -233,6 +234,22 @@ def _prepare_exported_program(
     logger.debug("Input ExportedProgram (must be core aten)")
     logger.debug(exported_program)
 
+    dump_directory = os.environ.get("TICO_FX_PASS_DUMP_DIR")
+    dumper = (
+        FXGraphDumper(
+            dump_directory,
+            include_source=os.environ.get("TICO_FX_PASS_DUMP_SOURCE") != "0",
+        )
+        if dump_directory
+        else None
+    )
+    if dumper is not None:
+        dumper.snapshot("input", exported_program)
+
+    def run_phase(phase: str, manager: PassManager) -> None:
+        after_pass = partial(dumper.after_pass, phase) if dumper is not None else None
+        manager.run(exported_program, after_pass=after_pass)
+
     # PRE-EDGE PASSES
     #
     # Here are the passes that run before to_edge() conversion.
@@ -243,7 +260,7 @@ def _prepare_exported_program(
             DecomposeFakeQuantizeTensorQParams(),
         ]
     )
-    decompose_quantize_op.run(exported_program)
+    run_phase("fake_quant", decompose_quantize_op)
 
     # This pass should be run before 'RestoreLinear' and after 'decompose_quantize_op'.
     # TODO run pass regardless of the orders.
@@ -260,6 +277,8 @@ def _prepare_exported_program(
         #     CompositeImplicitAutograd and have functional schema are safe to not decompose.
         exported_program = traced_run_decompositions(exported_program)
 
+    if dumper is not None:
+        dumper.snapshot("pytorch_decompositions", exported_program)
     if os.environ.get("TICO_GRAPH_DUMP"):
         save_fx_graph_as_png(exported_program, file_name="1_after_decompose")
 
@@ -315,7 +334,7 @@ def _prepare_exported_program(
             EliminateRankRoundTripRegion(enabled=True),
         ]
     )
-    circle_legalize.run(exported_program)
+    run_phase("legalize", circle_legalize)
 
     # After this stage, ExportedProgram invariant is broken, i.e.,
     # graph can have a constant torch.tensor not lifted to a placeholder
@@ -325,7 +344,7 @@ def _prepare_exported_program(
             CastMixedTypeArgs(preserve_ep_invariant=False),
         ]
     )
-    circle_legalize.run(exported_program)
+    run_phase("cleanup", circle_legalize)
 
     if os.environ.get("TICO_GRAPH_DUMP"):
         save_fx_graph_as_png(exported_program, file_name="2_after_legalize")
@@ -347,7 +366,7 @@ def _prepare_exported_program(
         # Complete Q/DQ rewrites before entering the folded representation.
         # Each manager retains RESTART within its phase. A downstream change
         # (e.g. Clamp legalization) must never re-enter pre-fold legalization.
-        PassManager(passes=pre_fold_passes).run(exported_program)
+        run_phase("pre_fold", PassManager(passes=pre_fold_passes))
         quantize_graph = PassManager(
             passes=[
                 FoldQuantOps(),
@@ -361,7 +380,7 @@ def _prepare_exported_program(
                 InsertQuantizeOnDtypeMismatch(),
             ]
         )
-        quantize_graph.run(exported_program)
+        run_phase("quantization", quantize_graph)
 
         # For `torch.ops.aten.split_with_sizes`, the qparam is attached to the corresponding `getitem` nodes.
         check_missing_qparam(

@@ -17,7 +17,9 @@
 # limitations under the License.
 
 import importlib.util
+import inspect
 import os
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -30,6 +32,7 @@ from torch.export import ExportedProgram
 from torch.export.exported_program import InputKind, InputSpec, TensorArgument
 from torch.fx.passes.graph_drawer import FxGraphDrawer
 
+from tico.serialize.quant_param import QPARAM_KEY
 from tico.utils.utils import get_fake_mode
 
 
@@ -289,6 +292,9 @@ def create_node(
 
 
 _SESSION_DIR = None
+_FX_SOURCE_COMMENT = re.compile(
+    r"(?: #)? (?:File: .+?:\d+ in .+|No stacktrace found for following nodes)$"
+)
 
 
 def get_tico_temp_dir():
@@ -301,6 +307,120 @@ def get_tico_temp_dir():
         print(f"Visualizations will be saved to: {_SESSION_DIR}")
 
     return _SESSION_DIR
+
+
+def _format_fx_dump_value(value: Any) -> str:
+    """Format graph arguments and value metadata without reading tensor data."""
+    if isinstance(value, torch.fx.Node):
+        return f"%{value.name}"
+    if isinstance(value, torch.Tensor):
+        return f"Tensor(shape={tuple(value.shape)}, dtype={value.dtype})"
+    if isinstance(value, tuple):
+        items = ", ".join(_format_fx_dump_value(item) for item in value)
+        suffix = "," if len(value) == 1 else ""
+        return f"({items}{suffix})"
+    if isinstance(value, list):
+        items = ", ".join(_format_fx_dump_value(item) for item in value)
+        return f"[{items}]"
+    if isinstance(value, dict):
+        items = ", ".join(
+            f"{key!r}: {_format_fx_dump_value(item)}" for key, item in value.items()
+        )
+        return f"{{{items}}}"
+    if isinstance(value, slice):
+        start = _format_fx_dump_value(value.start)
+        stop = _format_fx_dump_value(value.stop)
+        step = _format_fx_dump_value(value.step)
+        return f"slice({start}, {stop}, {step})"
+    return repr(value)
+
+
+def _remove_fx_source_comments(source: str) -> str:
+    lines = []
+    for line in source.split("\n"):
+        if line.lstrip().startswith("#"):
+            # PyTorch can append the source location to a qparam comment.
+            line = _FX_SOURCE_COMMENT.sub("", line)
+            if line.strip() == "#":
+                continue
+        lines.append(line)
+    return "\n".join(lines)
+
+
+class FXGraphDumper:
+    """Write numbered text snapshots and Python listings for one conversion."""
+
+    def __init__(self, directory: str, *, include_source: bool = True):
+        root = Path(directory)
+        root.mkdir(parents=True, exist_ok=True)
+        self.directory = Path(tempfile.mkdtemp(prefix="run_", dir=root))
+        self._next_index = 0
+        self._include_source = include_source
+        self._supports_additional_meta = (
+            "additional_meta"
+            in inspect.signature(torch.fx.GraphModule.print_readable).parameters
+        )
+
+    def snapshot(
+        self,
+        name: str,
+        exported_program: ExportedProgram,
+        *,
+        round_number: Optional[int] = None,
+        reported_modified: Optional[bool] = None,
+    ) -> None:
+        path = self.directory / f"{self._next_index:06d}_{name}.txt"
+        with path.open("x", encoding="utf-8") as stream:
+            stream.write(f"{name}\n")
+            if round_number is not None:
+                stream.write(f"Pass manager round: {round_number}\n")
+                stream.write(f"Reported modified: {reported_modified}\n")
+
+            stream.write("\nFX graph\n")
+            for node in exported_program.graph.nodes:
+                args = _format_fx_dump_value(node.args)
+                kwargs = _format_fx_dump_value(node.kwargs)
+                stream.write(
+                    f"%{node.name} = {node.op}[{node.target}]"
+                    f"(args={args}, kwargs={kwargs})\n"
+                )
+                if "val" in node.meta:
+                    value = _format_fx_dump_value(node.meta["val"])
+                    stream.write(f"  val: {value}\n")
+                if QPARAM_KEY in node.meta:
+                    stream.write(f"  qparam: {node.meta[QPARAM_KEY]}\n")
+
+            stream.write(f"\nGraph signature\n{exported_program.graph_signature}\n")
+            stream.write(f"\nRange constraints\n{exported_program.range_constraints}\n")
+
+        graph_module = exported_program.graph_module
+        if self._supports_additional_meta:
+            source = graph_module.print_readable(
+                print_output=False, additional_meta=[QPARAM_KEY]
+            )
+        else:
+            source = graph_module.print_readable(print_output=False)
+        if not self._include_source:
+            source = _remove_fx_source_comments(source)
+        with path.with_suffix(".py").open("x", encoding="utf-8") as stream:
+            stream.write(source)
+
+        self._next_index += 1
+
+    def after_pass(
+        self,
+        phase: str,
+        exported_program: ExportedProgram,
+        pass_name: str,
+        round_number: int,
+        reported_modified: bool,
+    ) -> None:
+        self.snapshot(
+            f"{phase}_{pass_name}",
+            exported_program,
+            round_number=round_number,
+            reported_modified=reported_modified,
+        )
 
 
 def save_fx_graph_as_png(exported_program, file_name="fx_graph"):
