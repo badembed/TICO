@@ -20,8 +20,10 @@ import tqdm
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
 from tico.quantization import calibrate, CalibrationReport
+from tico.quantization.algorithm.gptq.block import GPTQTarget
 from tico.quantization.config.builders import build_llm_ptq_config
 from tico.quantization.recipes.adapters.base import ModelAdapter
+from tico.quantization.recipes.blockwise import BlockwisePlan, CalibrationRegion
 from tico.quantization.recipes.config import stage_name_matches
 from tico.quantization.recipes.context import RecipeContext
 from tico.quantization.recipes.data.llm import build_wikitext_calibration_inputs
@@ -56,6 +58,8 @@ from tico.quantization.recipes.utils import (
     quant_specs_equivalent,
     torch_dtype_from_name,
 )
+from tico.quantization.wrapq.mode import Mode
+from tico.quantization.wrapq.wrappers.nn.quant_linear import QuantLinear
 
 
 def _weights_share_storage(left: torch.Tensor, right: torch.Tensor) -> bool:
@@ -352,6 +356,73 @@ class LlamaAdapter(ModelAdapter):
             norm_weight=quant_spec_from_config(stage_cfg.get("norm_weight")),
             strict_wrap=bool(stage_cfg.get("strict_wrap", True)),
             profile=profile,
+        )
+
+    def build_blockwise_plan(self, ctx: RecipeContext, prepared: Any) -> BlockwisePlan:
+        """Plan independent prefill requests with shared model-level mask and RoPE."""
+        causal = prepared.wrapped
+        decoder = causal.model.wrapped
+
+        # The generated causal mask is identical for all equal-length prompts.
+        # Retain one frozen mask on the device instead of one S x S copy per batch.
+        masks: dict[int, torch.Tensor] = {}
+
+        def prefix(owner, ids):
+            hidden = owner.embed_tokens(ids.to(ctx.device))
+            if owner.rotate_embedding is not None:
+                hidden = owner.rotate_embedding(hidden)
+            mask = owner.get_attention_mask_for(hidden, None, past_len=0)
+            rope = owner.get_position_embeddings_for(hidden, start=0)
+            if owner._mode is Mode.QUANT:
+                masks[hidden.shape[1]] = mask
+            return hidden, rope
+
+        def run_layer(layer, batch):
+            hidden, rope = batch
+            # Never retain a mutable KV cache between calibration samples or passes.
+            output = layer(
+                hidden.to(ctx.device),
+                attention_mask=masks[hidden.shape[1]],
+                position_embeddings=tuple(t.to(ctx.device) for t in rope),
+                use_cache=True,
+            )
+            return output[0], rope
+
+        blocks = []
+        for layer in decoder.layers:
+            prefix_name = layer.wrapped.fp_name + "."
+            targets = []
+            for projection in layer.modules():
+                if not isinstance(projection, QuantLinear):
+                    continue
+                name = projection.fp_name
+                if not name or not name.startswith(prefix_name):
+                    raise ValueError(
+                        f"Invalid projection path under {prefix_name}: {name!r}"
+                    )
+                targets.append(
+                    GPTQTarget(
+                        name,
+                        name.removeprefix(prefix_name),
+                        projection,
+                        projection.module,
+                    )
+                )
+            blocks.append(CalibrationRegion(layer, run_layer, targets=tuple(targets)))
+
+        tail = [decoder.norm]
+        if causal.rotate_lm_head is not None:
+            tail.append(causal.rotate_lm_head)
+        tail.append(causal.lm_head)
+        return BlockwisePlan(
+            prefix=CalibrationRegion(
+                decoder, prefix, exclude=(decoder.layers, decoder.norm)
+            ),
+            blocks=tuple(blocks),
+            suffix=CalibrationRegion(
+                torch.nn.Sequential(*tail),
+                lambda module, batch: module(batch[0].to(ctx.device)),
+            ),
         )
 
     def build_quant_target_context(self, model: Any) -> QuantTargetResolverContext:

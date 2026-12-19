@@ -25,6 +25,7 @@ from tico.quantization.config import affine
 from tico.quantization.config.builders import build_llm_ptq_config
 from tico.quantization.recipes.adapters.llama import LlamaAdapter
 from tico.quantization.recipes.context import RecipeContext
+from tico.quantization.recipes.debug.cpu_fixtures import llama_model
 from tico.quantization.wrapq.dtypes import DType
 from tico.quantization.wrapq.mode import Mode
 from tico.quantization.wrapq.observers.affine_base import AffineObserverBase
@@ -38,6 +39,44 @@ from tico.quantization.wrapq.wrappers.llama.export_adapters import (
 
 @unittest.skipUnless(has_transformers_for("llama"), "Required Transformers unavailable")
 class TestLlamaPrefillCalibration(unittest.TestCase):
+    @torch.no_grad()
+    def test_blockwise_plan_reproduces_frozen_prefill(self):
+        """Replay a frozen model in regions without using a joint stage."""
+        with torch.random.fork_rng(devices=[]):
+            model = llama_model(head_dim=8, layers=2)
+        adapter = LlamaAdapter()
+        ctx = RecipeContext(
+            cfg={"runtime": {"show_progress": False}},
+            adapter=adapter,
+            model=model,
+            calibration_inputs=[torch.arange(n)[None, :] for n in (4, 6)],
+        )
+        config = adapter.build_ptq_config(ctx, {"linear_weight": "uint4"})
+        prepared = prepare(model, config).eval()
+        adapter.calibrate_prepared_model(ctx, prepared, {})
+        frozen = convert(prepared)
+        plan = adapter.build_blockwise_plan(ctx, frozen)
+        self.assertEqual(len(plan.blocks), 2)
+        for index, block in enumerate(plan.blocks):
+            self.assertEqual(len(block.targets), 7)
+            for target in block.targets:
+                self.assertEqual(
+                    target.name, f"model.layers.{index}.{target.local_name}"
+                )
+                self.assertIs(target.execution_module.module, target.weight_module)
+
+        # Build both masks before replay to check selection by sequence length.
+        batches = [
+            plan.prefix.forward(plan.prefix.module, ids)
+            for ids in ctx.calibration_inputs
+        ]
+        for ids, batch in zip(ctx.calibration_inputs, batches):
+            for block in plan.blocks:
+                batch = block.forward(block.module, batch)
+            logits = plan.suffix.forward(plan.suffix.module, batch)
+            expected = frozen(ids, use_cache=True).logits
+            torch.testing.assert_close(logits, expected, rtol=0, atol=0)
+
     def test_prefill_only_freezes_and_exports_both_cache_modes(self):
         """No decode calls or injected statistics are needed, even with use_cache off."""
         from transformers import LlamaConfig, LlamaForCausalLM
