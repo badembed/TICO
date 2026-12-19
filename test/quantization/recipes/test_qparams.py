@@ -108,6 +108,17 @@ class TestRecipeQParams(unittest.TestCase):
             matched.obs_weight._cached_scale, quantizer.scale.flatten(), rtol=0, atol=0
         )
 
+    def test_prepared_domain_rejects_unused_before_locking(self):
+        wrapper, quantizer = self._pair()
+        with self.assertRaisesRegex(ValueError, "Missing prepared weight observers"):
+            inject_gptq_qparams(
+                wrapper,
+                {"linear": quantizer, "missing": quantizer},
+                source_domain="prepared",
+            )
+        self.assertFalse(wrapper.obs_weight._qparams_locked)
+        self.assertTrue(wrapper.obs_weight.enabled)
+
     def test_matching_bits_preserve_weights_qparams_and_lock(self):
         """Matching 4/8-bit grids survive activation calibration and conversion."""
         for bits, symmetric in ((4, False), (8, False), (4, True), (8, True)):

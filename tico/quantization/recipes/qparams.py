@@ -13,7 +13,7 @@
 # limitations under the License.
 
 import math
-from typing import Any
+from typing import Any, Literal
 
 import torch
 
@@ -50,6 +50,8 @@ def _validated_gptq_qparams(
     module: QuantModuleBase,
     obs: ObserverBase,
     quantizer: Any,
+    *,
+    source_domain: Literal["original", "prepared"] = "original",
 ) -> tuple[AffineObserverBase, torch.Tensor, torch.Tensor]:
     """Validate standard per-tensor/per-output-channel GPTQ affine metadata.
 
@@ -194,7 +196,12 @@ def _validated_gptq_qparams(
         zero = zero.reshape(-1)[0]
 
     try:
-        scale_multiplier = reused_weight_qparam_scale_multiplier(module)
+        # GPTQ on an already prepared projection observed the folded weight.
+        scale_multiplier = (
+            reused_weight_qparam_scale_multiplier(module)
+            if source_domain == "original"
+            else 1.0
+        )
     except (RuntimeError, TypeError, ValueError) as exc:
         raise incompatible(str(exc)) from exc
     if isinstance(scale_multiplier, torch.Tensor):
@@ -235,8 +242,11 @@ def inject_gptq_qparams(
     weight_obs_name: str = "weight",
     *,
     verbose: bool = False,
+    source_domain: Literal["original", "prepared"] = "original",
 ) -> dict[str, int]:
     """Validate every matched GPTQ grid, then inject and lock its PTQ qparams."""
+    if source_domain not in ("original", "prepared"):
+        raise ValueError(f"Unknown GPTQ weight domain: {source_domain!r}.")
     seen: set[str] = set()
     missed: list[str] = []
     pending: list[tuple[AffineObserverBase, torch.Tensor, torch.Tensor]] = []
@@ -256,15 +266,19 @@ def inject_gptq_qparams(
             missed.append(module.fp_name)
             continue
 
-        pending.append(_validated_gptq_qparams(module, obs, quantizer))
+        pending.append(
+            _validated_gptq_qparams(module, obs, quantizer, source_domain=source_domain)
+        )
         seen.add(module.fp_name)
+
+    unused = set(gptq_quantizers.keys()) - seen
+    if source_domain == "prepared" and unused:
+        raise ValueError(f"Missing prepared weight observers for {sorted(unused)}.")
 
     # A later invalid pair (including an unsupported fold) must not leave earlier
     # observers locked with only part of the requested handoff applied.
     for obs, scale, zero in pending:
         obs.load_qparams(scale, zero, lock=True)
-
-    unused = set(gptq_quantizers.keys()) - seen
 
     if verbose:
         print("\n[GPTQ → PTQ injection summary]")
