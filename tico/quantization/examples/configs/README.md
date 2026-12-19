@@ -490,6 +490,47 @@ Rules:
 - Stage ordering is meaningful; do not rely on a stage reordering the pipeline.
 - Prefer a new config file when changing the stage list.
 
+### Joint GPTQ and activation calibration
+
+Use [llama_joint.yaml](llama_joint.yaml) for classic per-channel GPTQ on
+PTQ-wrapped LLaMA decoder projections. The preset runs on CPU with eight
+256-token WikiText-2 train samples. Use the normal recipe dependencies,
+including Accelerate for the Hugging Face device map.
+
+```bash
+python -m tico.quantization.examples.quantize \
+  --config tico/quantization/examples/configs/llama_joint.yaml
+```
+
+```yaml
+pipeline:
+  - name: gptq_ptq
+    gptq:
+      weight_bits: 4
+      groupsize: -1
+    ptq:
+      profile: npu_export
+      linear_weight: uint4
+      activation: int16
+      reuse_gptq_qparams: true
+```
+
+Use a single enabled `gptq_ptq` entry in place of the two separate entries.
+The nested mappings accept classic GPTQ options and PTQ policies, including
+`ptq.override_policies`. For example, `--set pipeline.gptq_ptq.gptq.actorder=false`
+disables activation ordering. Set `--set export.enabled=true` with the preset
+to save a PTQ checkpoint.
+
+The first implementation supports independent prefill requests on one device.
+Set `calibration.decode_steps` to zero. The model produces KV cache entries
+during prefill. Connected decode calibration, gradient observers, grouped
+GPTQ, GPTQv2, the universal backend, original-model replay and GPTQ on the
+output head are unsupported. GPTQ weight search accepts `null`, `mse` or
+`mse_for_gptq`. Each target requires an unsigned affine PTQ weight policy
+with matching bits and output-channel axis 0. Weight grid reuse is mandatory.
+See [stage execution](../../recipes/stages/README.md#joint-gptq-and-ptq) for
+the calibration order and failure behavior.
+
 ### Common stage patterns
 
 GPTQ + PTQ:

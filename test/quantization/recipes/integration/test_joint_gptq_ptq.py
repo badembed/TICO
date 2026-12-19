@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import unittest
+from pathlib import Path
 from typing import Any
 from unittest.mock import patch
 
@@ -24,6 +25,7 @@ from tico.quantization.algorithm.gptq.gptq import GPTQ
 from tico.quantization.config import affine, PTQConfig
 from tico.quantization.recipes.adapters.llama import LlamaAdapter
 from tico.quantization.recipes.blockwise import BlockwisePlan, CalibrationRegion
+from tico.quantization.recipes.config import load_recipe_config
 from tico.quantization.recipes.context import RecipeContext
 from tico.quantization.recipes.debug.cpu_fixtures import llama_model
 from tico.quantization.recipes.runner import QuantizationRunner
@@ -221,6 +223,37 @@ class TestJointGPTQPTQ(unittest.TestCase):
             expected = torch.tensor([[first]]).square() + 7.5**2
             self.assertTrue(torch.equal(h, expected))
         self.assertEqual(self.ctx.model(self.ctx.calibration_inputs[0]).item(), 0.5)
+
+    def test_joint_yaml_uses_adapter_and_blocks_conflicting_stages(self):
+        path = (
+            Path(__file__).resolve().parents[4]
+            / "tico/quantization/examples/configs/llama_joint.yaml"
+        )
+        cfg = load_recipe_config(path, ["runtime.show_progress=false"])
+        cfg["export"] = {"enabled": False}
+        cfg["pipeline"].append({"name": "ptq"})
+
+        def load(adapter, ctx):
+            ctx.model = self.ctx.model
+            return ctx
+
+        with (
+            patch.object(
+                LlamaAdapter, "load_model", autospec=True, side_effect=load
+            ) as loader,
+            patch.object(
+                LlamaAdapter,
+                "build_calibration_inputs",
+                return_value=self.ctx.calibration_inputs,
+            ),
+        ):
+            with self.assertRaisesRegex(ValueError, "replaces both"):
+                QuantizationRunner().run(cfg)
+            loader.assert_not_called()
+            cfg["pipeline"][-1]["enabled"] = False
+            result = QuantizationRunner().run(cfg)
+        validate_frozen_model(result.model)
+        self.assertEqual(len(result.artifacts["gptq_ptq_reports"]), 4)
 
     def test_unsupported_options_fail_before_loading_model(self):
         for section, key, value, message in (

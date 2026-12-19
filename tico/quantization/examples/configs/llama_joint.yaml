@@ -1,0 +1,42 @@
+model:
+  family: llama
+  name_or_path: Maykeye/TinyLLama-v0
+  trust_remote_code: false
+
+runtime:
+  device: cpu
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  dataset: Salesforce/wikitext
+  dataset_config: wikitext-2-raw-v1
+  split: train
+  n_samples: 8
+  seq_len: 256
+  decode_steps: 0
+
+pipeline:
+  - name: gptq_ptq
+    gptq:
+      weight_bits: 4
+      perchannel: true
+      symmetric: false
+      groupsize: -1
+    ptq:
+      profile: npu_export
+      activation: int16
+      linear_weight: uint4
+      embedding_weight: uint8
+      lm_head_weight: uint8
+      norm_weight: int16
+      reuse_gptq_qparams: true
+
+evaluation:
+  enabled: false
+
+export:
+  enabled: false
+  output_dir: ./out/llama_joint
+  artifacts: [ptq_checkpoint]
