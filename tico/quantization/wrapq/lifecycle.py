@@ -16,6 +16,8 @@
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import torch
 from torch import nn
 
@@ -54,6 +56,38 @@ def _modules(root: nn.Module) -> list[QuantModuleBase]:
                 "_prepare_calibration/_validate_freeze hooks."
             )
     return modules
+
+
+@contextmanager
+def suspend_observation(root: nn.Module):
+    """Temporarily run a prepared subtree without collection or fake quantization."""
+    modules = _modules(root)
+    if any(module._mode is not Mode.CALIB for module in modules):
+        raise RuntimeError("Expected a prepared subtree in CALIB mode.")
+    try:
+        for module in modules:
+            module._mode = Mode.NO_QUANT
+        yield
+    finally:
+        for module in modules:
+            module._mode = Mode.CALIB
+
+
+def _region_modules(
+    root: nn.Module, exclude: tuple[nn.Module, ...]
+) -> list[QuantModuleBase]:
+    """Keep local observers on a prefix owner while deferring entire child trees."""
+    modules = _modules(root)
+    if not exclude:
+        return modules
+    children = set(root.children())
+    if not set(exclude).issubset(children):
+        raise ValueError("Only direct child subtrees can be deferred.")
+    deferred = {m for child in exclude for m in child.modules()}
+    for child in children.difference(exclude):
+        if any(m in deferred for m in child.modules()):
+            raise ValueError("Calibration regions cannot share child modules.")
+    return [module for module in modules if module not in deferred]
 
 
 def _inventory(
@@ -117,6 +151,9 @@ def _inventory(
     while contexts:
         node, gates, nearest, pending_paths, ancestors = contexts.pop()
         if isinstance(node, QuantModuleBase):
+            if node not in declarations:
+                # This subtree belongs to a later calibration region.
+                continue
             pending_paths = pending_paths | declarations[node]
         context = (node, gates, nearest, pending_paths, ancestors)
         if context in visited:
@@ -273,13 +310,13 @@ def _entry_available(
     )
 
 
-def freeze_qparams(root: nn.Module) -> None:
+def freeze_qparams(root: nn.Module, *, exclude: tuple[nn.Module, ...] = ()) -> None:
     """Derive and validate without mutation, then install small owned snapshots."""
     if getattr(root, "_tico_calibration_failed", False):
         raise ObserverNotReadyError(
             "incomplete failed collection cycle; call calibrate() again before conversion."
         )
-    modules = _modules(root)
+    modules = _region_modules(root, exclude)
     groups, required, observers, conditional = _inventory(root, modules)
     plan: FreezePlan = {}
     for observer in observers:

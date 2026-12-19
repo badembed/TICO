@@ -14,6 +14,7 @@
 
 """Model-agnostic fresh collection and streaming replay for prepared WrapQ models."""
 
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Mapping, Optional
@@ -22,7 +23,7 @@ from weakref import WeakSet
 import torch
 from torch import nn
 
-from tico.quantization.wrapq.lifecycle import _inventory, _modules
+from tico.quantization.wrapq.lifecycle import _inventory, _modules, _region_modules
 from tico.quantization.wrapq.mode import Mode
 from tico.quantization.wrapq.observers.base import (
     CollectionStep,
@@ -411,8 +412,8 @@ def _signature(root):
     )
 
 
-def _preflight(root):
-    modules = _modules(root)
+def _preflight(root, *, exclude=()):
+    modules = _region_modules(root, exclude)
     if any(m._mode is not Mode.CALIB for m in modules):
         raise RuntimeError(
             "calibrate() requires prepared WrapQ wrappers in Mode.CALIB."
@@ -575,6 +576,17 @@ def _end(item, pass_index=None):
         item.status = "complete"
 
 
+@contextmanager
+def blockwise_collection(root: nn.Module):
+    """Prevent root conversion until all independently replayed regions succeed."""
+    if getattr(root, "_tico_calibration_failed", False):
+        raise RuntimeError("Blockwise collection requires a freshly prepared model.")
+    setattr(root, "_tico_calibration_failed", True)
+    yield
+    # On failure leave the same incomplete-cycle marker as run_calibration().
+    setattr(root, "_tico_calibration_failed", False)
+
+
 @torch.no_grad()
 def run_calibration(
     prepared: nn.Module,
@@ -582,8 +594,12 @@ def run_calibration(
     data_factory: Callable[[], Iterable[Any]],
     forward_fn: Callable[[nn.Module, Any], Any],
     loss_fn: Optional[Callable[[Any, Any], torch.Tensor]] = None,
+    exclude: tuple[nn.Module, ...] = (),
 ) -> CalibrationReport:
-    """Collect fresh statistics; stream equivalent caller-owned inputs on each pass.
+    """Collect fresh statistics using equivalent caller-owned inputs on each pass.
+
+    A prefix may defer direct child trees via exclude. Its forward callback
+    must stop before those children, which run in later calibration regions.
 
     Does not retain samples/outputs, derive grids, change training flags or enable
     collection/fake quantization. Failed cycles require a complete fresh retry.
@@ -600,7 +616,7 @@ def run_calibration(
         )
     if loss_fn is not None and not callable(loss_fn):
         raise TypeError("loss_fn must be callable when supplied.")
-    work = _preflight(prepared)
+    work = _preflight(prepared, exclude=exclude)
     gradient_work = [
         w
         for w in work

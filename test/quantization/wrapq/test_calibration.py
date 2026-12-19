@@ -26,7 +26,7 @@ from tico.quantization import calibrate, CalibrationReport, convert, prepare
 from tico.quantization.config import affine, no_quant, PTQConfig
 from tico.quantization.wrapq import calibration
 from tico.quantization.wrapq.dtypes import UINT8
-from tico.quantization.wrapq.lifecycle import enable_calibration
+from tico.quantization.wrapq.lifecycle import enable_calibration, freeze_qparams
 from tico.quantization.wrapq.mode import Mode
 from tico.quantization.wrapq.observers.base import (
     CollectionStep,
@@ -458,6 +458,45 @@ class TestCalibration(unittest.TestCase):
                 tuple(dataclasses.asdict(site)),
                 ("observer", "sites", "sources", "steps", "status", "reason"),
             )
+
+    def test_calibrate_and_freeze_one_region_at_a_time(self):
+        model = prepare(nn.Sequential(nn.Linear(2, 2), nn.Linear(2, 2)), PTQConfig())
+        data = [torch.eye(2)]
+        calibration.run_calibration(
+            model,
+            exclude=(model[1],),
+            data_factory=lambda: iter(data),
+            forward_fn=lambda _, x: model[0](x),
+        )
+        freeze_qparams(model, exclude=(model[1],))
+        self.assertIs(model[0].wrapped._mode, Mode.QUANT)
+        self.assertIs(model[1].wrapped._mode, Mode.CALIB)
+        self.assertFalse(model[1].wrapped.obs_act_in.has_qparams)
+        with self.assertRaisesRegex(RuntimeError, "Mode.CALIB"):
+            calibrate(
+                model,
+                data_factory=lambda: iter(data),
+                forward_fn=lambda root, x: root(x),
+            )
+        calibration.run_calibration(
+            model[1],
+            data_factory=lambda: iter(data),
+            forward_fn=lambda layer, x: layer(model[0](x)),
+        )
+        converted = convert(model)
+        self.assertIs(converted[1].wrapped._mode, Mode.QUANT)
+
+    def test_region_rejects_alias_crossing_a_deferred_boundary(self):
+        child = prepare(nn.Linear(2, 2), PTQConfig())
+        model = nn.Sequential(nn.Sequential(child), nn.Sequential(child))
+        with self.assertRaisesRegex(ValueError, "cannot share child modules"):
+            calibration.run_calibration(
+                model,
+                exclude=(model[1],),
+                data_factory=lambda: [torch.eye(2)],
+                forward_fn=lambda _, x: model[0](x),
+            )
+        self.assertIs(child.wrapped._mode, Mode.CALIB)
 
     def test_public_api_rejects_unprepared_converted_and_unsupported(self):
         with self.assertRaisesRegex(RuntimeError, "prepare"):
