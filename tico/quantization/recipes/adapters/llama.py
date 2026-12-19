@@ -562,6 +562,15 @@ class LlamaAdapter(ModelAdapter):
 
 def _find_ptq_profile(cfg: dict[str, Any]) -> str:
     for stage in cfg.get("pipeline", []):
+        if stage_name_matches(stage.get("name"), "gptq_ptq") and stage.get(
+            "enabled", True
+        ):
+            return str(
+                stage["ptq"].get(
+                    "profile", cfg.get("model_args", {}).get("profile", "npu_export")
+                )
+            )
+    for stage in cfg.get("pipeline", []):
         if stage_name_matches(stage.get("name"), "ptq"):
             return str(
                 stage.get(

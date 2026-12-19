@@ -138,6 +138,32 @@ def _print_effective_overrides(
     print()
 
 
+def resolve_ptq_config(ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> PTQConfig:
+    """Build the adapter policy and apply recipe overrides before wrapping."""
+    ptq_config = ctx.adapter.build_ptq_config(ctx, stage_cfg)
+    # Collect the exact paths applied by recipe overrides only when they
+    # will be printed, so the diagnostic reuses the single policy
+    # resolution instead of re-interpreting the stage configuration.
+    applied_override_paths: set[tuple[str, ...]] | None = (
+        set() if bool(stage_cfg.get("print_overrides", False)) else None
+    )
+    ptq_config = apply_ptq_override_policies(
+        ptq_config,
+        stage_cfg,
+        family=ctx.adapter.family,
+        model=ctx.require_model(),
+        applied_paths=applied_override_paths,
+        adapter=ctx.adapter,
+    )
+
+    if applied_override_paths is not None:
+        _print_effective_overrides(
+            ptq_config,
+            tuple(sorted(applied_override_paths)),
+        )
+    return ptq_config
+
+
 class PTQStage(Stage):
     name = "ptq"
     requires_calibration_inputs = True
@@ -145,28 +171,7 @@ class PTQStage(Stage):
     def run(self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> RecipeContext:
         print("Wrapping model with PTQ wrappers …")
         reuse_gptq_qparams = _reuse_gptq_qparams(stage_cfg)
-        ptq_config = ctx.adapter.build_ptq_config(ctx, stage_cfg)
-        # Collect the exact paths applied by recipe overrides only when they
-        # will be printed, so the diagnostic reuses the single policy
-        # resolution instead of re-interpreting the stage configuration.
-        applied_override_paths: set[tuple[str, ...]] | None = (
-            set() if bool(stage_cfg.get("print_overrides", False)) else None
-        )
-        ptq_config = apply_ptq_override_policies(
-            ptq_config,
-            stage_cfg,
-            family=ctx.adapter.family,
-            model=ctx.require_model(),
-            applied_paths=applied_override_paths,
-            adapter=ctx.adapter,
-        )
-
-        if applied_override_paths is not None:
-            _print_effective_overrides(
-                ptq_config,
-                tuple(sorted(applied_override_paths)),
-            )
-
+        ptq_config = resolve_ptq_config(ctx, stage_cfg)
         q_model = prepare(ctx.require_model(), ptq_config)
 
         _, quantizers = find_gptq_quantizers(q_model)

@@ -24,7 +24,7 @@ from tico.quantization.recipes.evaluation.selection import (
     validate_adapter_evaluation_config,
 )
 from tico.quantization.recipes.extensions import load_recipe_extensions
-from tico.quantization.recipes.stages import get_stage
+from tico.quantization.recipes.stages import get_stage, JointGPTQPTQStage
 from tico.quantization.recipes.utils import set_seed
 
 
@@ -250,6 +250,13 @@ def _print_config_summary(cfg: Mapping[str, Any]) -> None:
     gptq_stage = _find_stage(cfg, "gptq")
     ptq_stage = _find_stage(cfg, "ptq")
 
+    joint = _find_stage(cfg, "gptq_ptq")
+    if joint is not None and _is_stage_enabled(joint):
+        gptq_stage = joint.get("gptq")
+        ptq_stage = joint.get("ptq")
+        if not isinstance(gptq_stage, Mapping) or not isinstance(ptq_stage, Mapping):
+            raise ValueError("gptq_ptq requires gptq and ptq mappings.")
+
     spinquant_enabled = _is_stage_enabled(spinquant_stage)
     gptq_enabled = _is_stage_enabled(gptq_stage)
     ptq_enabled = _is_stage_enabled(ptq_stage)
@@ -280,6 +287,8 @@ def _print_config_summary(cfg: Mapping[str, Any]) -> None:
     _print_config_row("Device", runtime_cfg.get("device", "auto"))
     _print_config_row("DType", runtime_cfg.get("dtype", "float32"))
     _print_config_row("Seed", runtime_cfg.get("seed", 42))
+    if _is_stage_enabled(joint):
+        _print_config_row("GPTQ + PTQ schedule", "joint")
     _print_config_row("GPTQ enabled", gptq_enabled)
     _print_config_row(
         "GPTQ lm_head enabled",
@@ -353,6 +362,7 @@ def _requires_calibration_inputs(
     adapter_requirement = getattr(adapter, "requires_calibration_inputs", None)
     needs_calibration = callable(adapter_requirement) and bool(adapter_requirement(cfg))
 
+    enabled = []
     for stage_cfg in cfg.get("pipeline", []):
         if not isinstance(stage_cfg, Mapping):
             raise TypeError("Each pipeline stage must be a mapping.")
@@ -361,12 +371,22 @@ def _requires_calibration_inputs(
         # Resolve every enabled stage before model loading, even after an earlier
         # operation has established that calibration is needed.
         stage = get_stage(stage_cfg["name"])
+        if isinstance(stage, JointGPTQPTQStage):
+            stage.resolve_config(cfg, stage_cfg)
+        enabled.append(stage_cfg["name"].lower())
         # Legacy stages and test doubles may predate this metadata.
         # Preserve the previous runner behavior by conservatively treating
         # an unannotated enabled stage as a calibration consumer.
         needs_calibration = needs_calibration or bool(
             getattr(stage, "requires_calibration_inputs", True)
         )
+    if "gptq_ptq" in enabled:
+        if enabled.count("gptq_ptq") != 1 or {"gptq", "ptq"}.intersection(enabled):
+            raise ValueError("gptq_ptq replaces both separate gptq and ptq stages.")
+        if not callable(getattr(adapter, "build_blockwise_plan", None)):
+            raise ValueError(
+                "gptq_ptq requires an adapter with build_blockwise_plan()."
+            )
     return needs_calibration
 
 

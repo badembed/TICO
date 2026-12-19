@@ -45,6 +45,34 @@ ctx.model = convert(prepared)
 return ctx
 ```
 
+## Joint GPTQ and PTQ
+
+`JointGPTQPTQStage` prepares the model once with PTQ and asks the adapter for a
+`BlockwisePlan`. The LLaMA prefix calibrates token embeddings, the causal mask
+and RoPE. Its frozen replay supplies the first decoder inputs. Each decoder
+block then follows this order.
+
+1. Suspend observation while `GPTQBlockQuantizer` collects projection inputs.
+   The hook runs on the executing wrapper. The solver updates its inner weight.
+2. Import and lock the grids with `source_domain="prepared"`. Any projection
+   scale folding happened before GPTQ, so the scale already matches the weight.
+3. Let the WrapQ runner replay all batches for every declared activation step.
+4. Freeze the block and replay it with fake quantization. Replace the cached
+   inputs with the outputs for the next block.
+
+The final norm and output head receive PTQ calibration on the last replay.
+One public `convert()` finalizes the complete tree. The context stores
+`gptq_ptq_reports` in prefix, decoder and suffix order. These reports count
+PTQ collection passes only. A one-pass observer normally entails three decoder
+forwards per sample including Hessian collection and quantized replay.
+
+The adapter owns call signatures, target names and the representation passed
+between regions. The stage manages replay order and CPU caching. The prefix
+can defer direct child subtrees through `CalibrationRegion.exclude`. Its callback
+must only execute the included modules. Regions must have independent ownership.
+Partial freezes are internal. If a stage fails, discard the working model and
+start from the original weights because GPTQ updates them in place.
+
 ## When to add a new stage
 
 Add a new stage for a reusable algorithmic operation, such as:

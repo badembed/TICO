@@ -2,12 +2,14 @@ from tico.quantization.recipes.config import normalize_stage_name
 from tico.quantization.recipes.stages.base import Stage
 from tico.quantization.recipes.stages.cle import CLEStage
 from tico.quantization.recipes.stages.gptq import GPTQStage
+from tico.quantization.recipes.stages.gptq_ptq import JointGPTQPTQStage
 from tico.quantization.recipes.stages.ptq import PTQStage
 from tico.quantization.recipes.stages.smoothquant import SmoothQuantStage
 from tico.quantization.recipes.stages.spinquant import SpinQuantStage
 
 _STAGE_REGISTRY = {
     "gptq": GPTQStage(),
+    "gptq_ptq": JointGPTQPTQStage(),
     "ptq": PTQStage(),
     "spinquant": SpinQuantStage(),
     "cle": CLEStage(),
