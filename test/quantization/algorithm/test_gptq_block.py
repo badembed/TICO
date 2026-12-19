@@ -18,6 +18,7 @@ import unittest
 import torch
 
 from tico.quantization import convert, prepare
+from tico.quantization.algorithm.gptq.block import GPTQBlockQuantizer, GPTQTarget
 from tico.quantization.algorithm.gptq.gptq import GPTQ
 from tico.quantization.config.gptq import GPTQConfig
 from torch import nn
@@ -50,6 +51,28 @@ class _Decoder(nn.Module):
 
 
 class TestGPTQBlock(unittest.TestCase):
+    def test_missing_target_rejected_before_weight_mutation(self):
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(8)
+            active = nn.Linear(4, 4, bias=False)
+            idle = nn.Linear(4, 4, bias=False)
+        before = active.weight.detach().clone()
+        driver = GPTQBlockQuantizer(GPTQConfig(show_progress=False), 1)
+        targets = [
+            GPTQTarget("active", "active", active, active),
+            GPTQTarget("idle", "idle", idle, idle),
+        ]
+        with self.assertRaisesRegex(ValueError, "No GPTQ observations.*idle"):
+            driver.quantize(
+                targets,
+                lambda _: active(torch.eye(4)),
+                block_index=0,
+                require_observed=True,
+            )
+        self.assertTrue(torch.equal(active.weight, before))
+        self.assertFalse(active._forward_hooks)
+        self.assertFalse(idle._forward_hooks)
+
     @torch.no_grad()
     def test_two_block_replay_matches_direct_solvers(self):
         with torch.random.fork_rng(devices=[]):

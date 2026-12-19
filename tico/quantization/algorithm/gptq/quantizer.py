@@ -15,11 +15,13 @@
 
 import copy
 import types
+from functools import partial
 from typing import Any, Callable, cast, Dict, List, Optional
 
 import torch
 from tqdm.auto import tqdm
 
+from tico.quantization.algorithm.gptq.block import GPTQBlockQuantizer, GPTQTarget
 from tico.quantization.algorithm.gptq.gptq import GPTQ, SampleWeightError
 from tico.quantization.algorithm.gptq.utils import (
     find_layers,
@@ -185,30 +187,10 @@ class GPTQQuantizer(BaseQuantizer):
 
         return model
 
-    def _resolve_sample_weights(self, gptq_conf: GPTQConfig) -> Optional[list]:
-        """Resolve per-batch sample weights once before Hessian collection.
-
-        Returns ``None`` when the knob is unset (the exact unweighted
-        default path). A bare 1-D tensor is the per-batch scalar shorthand
-        and is normalized to plain floats here, once, instead of per call.
-        The length check lives here rather than in config validation because
-        the number of calibration batches is only known once collection has
-        run.
-        """
-        if gptq_conf.sample_weights is None:
-            return None
-        weights = gptq_conf.sample_weights
-        if isinstance(weights, torch.Tensor):
-            weights = [float(w) for w in weights.tolist()]
-        else:
-            weights = list(weights)
-        if len(weights) < self.num_batches:
-            raise ValueError(
-                f"sample_weights has {len(weights)} entries but "
-                f"{self.num_batches} calibration batches were captured; "
-                "provide one weight (scalar or per-batch tensor) per batch."
-            )
-        return weights
+    def _replay_batch(self, layer, device, batch_idx):
+        args = gather_single_batch_from_list(self.cache_args, batch_idx)
+        kwargs = gather_single_batch_from_dict(self.cache_kwargs, batch_idx)
+        return layer(*move_to_device(args, device), **move_to_device(kwargs, device))
 
     @torch.no_grad()
     def convert(self, model):
@@ -242,7 +224,7 @@ class GPTQQuantizer(BaseQuantizer):
         gptq_conf = self.config
         assert isinstance(gptq_conf, GPTQConfig)
         gptq_conf.validate()
-        sample_weights = self._resolve_sample_weights(gptq_conf)
+        block_quantizer = GPTQBlockQuantizer(gptq_conf, self.num_batches)
 
         # Identify layers
         orig_layers = None
@@ -282,146 +264,32 @@ class GPTQQuantizer(BaseQuantizer):
                     torch.nn.ConvTranspose2d,
                 ],
             )
-            sequential = [list(full.keys())]
-
-            # 2) Set up GPTQ objects and gather stats
-            for names in sequential:
-                subset = {n: full[n] for n in names}
-
-                gptq: Dict[str, GPTQ] = {}
-                for name in subset:
-                    gptq[name] = GPTQ(subset[name])
-                    full_module_name = module_name[subset[name]]
-                    weight_bits = self._resolve_weight_bits(
-                        gptq_conf,
-                        full_module_name=full_module_name,
-                        local_module_name=name,
-                    )
-                    if (
-                        gptq_conf.sensitivity is not None
-                        and isinstance(gptq_conf.sensitivity, dict)
-                        and full_module_name in gptq_conf.sensitivity
-                    ):
-                        cur_sensitivity = gptq_conf.sensitivity[full_module_name]
-                    else:
-                        cur_sensitivity = None
-                    gptq[name].quantizer.configure(
-                        bits=weight_bits,
-                        perchannel=gptq_conf.perchannel,
-                        sym=gptq_conf.symmetric,
-                        mse=gptq_conf.mse,
-                        sensitivity=cur_sensitivity,
-                        mse_tolerance=gptq_conf.mse_tolerance,
-                        chunk_size=gptq_conf.chunk_size,
-                    )
-
-                # Hook to collect (inp, out) for GPTQ. The per-batch weight
-                # is resolved from GPTQConfig.sample_weights by batch index
-                # (the hook closure only knows the module name, so the
-                # replay loop publishes the current (batch index, weight)
-                # pair in a holder). None keeps the exact unweighted path.
-                batch_weight = [(-1, None)]
-
-                def add_batch(name):
-                    def _hook(_, inp, out):
-                        batch_idx_, weight = batch_weight[0]
-                        try:
-                            gptq[name].add_batch(inp[0].data, out.data, weight=weight)
-                        except SampleWeightError as e:
-                            # The raise site only sees the tensor; attach
-                            # which sample_weights entry (and module) is bad.
-                            raise ValueError(
-                                f"sample_weights[{batch_idx_}] for module "
-                                f"{name!r}: {e}"
-                            ) from e
-
-                    return _hook
-
-                handles = []
-                try:
-                    for name in subset:
-                        handles.append(
-                            subset[name].register_forward_hook(add_batch(name))
-                        )
-
-                    # Run layer forward over all cached batches to build Hessian/statistics
-                    batch_num = self.num_batches
-                    device = next(model.parameters()).device
-                    for batch_idx in tqdm(
-                        range(batch_num),
-                        desc=f"[L{l_idx}] collecting",
-                        leave=False,
-                        unit="batch",
-                        disable=not gptq_conf.show_progress,
-                    ):
-                        # Publish the current batch's (index, weight) pair
-                        # for the hooks registered above (one entry per
-                        # calibration batch).
-                        batch_weight[0] = (
-                            batch_idx,
-                            (
-                                sample_weights[batch_idx]
-                                if sample_weights is not None
-                                else None
-                            ),
-                        )
-                        cache_args_batch = gather_single_batch_from_list(
-                            self.cache_args, batch_idx
-                        )
-                        cache_args_batch = move_to_device(cache_args_batch, device)
-
-                        cache_kwargs_batch = gather_single_batch_from_dict(
-                            self.cache_kwargs, batch_idx
-                        )
-                        cache_kwargs_batch = move_to_device(cache_kwargs_batch, device)
-
-                        layer(*cache_args_batch, **cache_kwargs_batch)
-                finally:
-                    for h in handles:
-                        h.remove()
-
-                # 3) Quantize each submodule
-                for name in subset:
-                    full_module_name = module_name[subset[name]]
-
-                    if gptq_conf.verbose:
-                        print(f"[Layer {l_idx}] {name} -> Quantizing ...")
-
-                    gptq[name].fasterquant(
-                        percdamp=gptq_conf.percdamp,
-                        groupsize=gptq_conf.groupsize,
-                        actorder=gptq_conf.actorder,
-                        static_groups=gptq_conf.static_groups,
-                        verbose=gptq_conf.verbose,
-                        actorder_precision=gptq_conf.actorder_precision,
-                    )
-                    quantizers[full_module_name] = gptq[name].quantizer
-                    gptq[name].free()
-
-            # 4) After quantization, re-run the layer to produce outputs for the next layer
+            targets = [
+                GPTQTarget(module_name[module], name, module, module)
+                for name, module in full.items()
+            ]
             device = next(model.parameters()).device
+            quantizers.update(
+                block_quantizer.quantize(
+                    targets,
+                    partial(self._replay_batch, layer, device),
+                    block_index=l_idx,
+                )
+            )
+
+            # Replay with the selected weights to produce inputs for the next layer.
             for batch_idx in tqdm(
-                range(batch_num),
+                range(self.num_batches),
                 desc=f"[L{l_idx}] re-forward",
                 leave=False,
                 unit="batch",
                 disable=not gptq_conf.show_progress,
             ):
-                cache_args_batch = gather_single_batch_from_list(
-                    self.cache_args, batch_idx
-                )
-                cache_args_batch = move_to_device(cache_args_batch, device)
-
-                cache_kwargs_batch = gather_single_batch_from_dict(
-                    self.cache_kwargs, batch_idx
-                )
-                cache_kwargs_batch = move_to_device(cache_kwargs_batch, device)
-
                 if orig_layers is None:
-                    outs = layer(*cache_args_batch, **cache_kwargs_batch)
+                    outs = self._replay_batch(layer, device, batch_idx)
                 else:
                     orig_layer = orig_layers[l_idx].to(device)
-                    outs = orig_layer(*cache_args_batch, **cache_kwargs_batch)
+                    outs = self._replay_batch(orig_layer, device, batch_idx)
                     orig_layer.cpu()
                 # LLaMA's decoder layer return type differs across Transformers versions:
                 # some return a tuple (hidden_states, ...), others return just a tensor.
@@ -447,7 +315,7 @@ class GPTQQuantizer(BaseQuantizer):
             and hasattr(model.model, "norm")
             and hasattr(model, "lm_head")
         ):
-            self._quantize_lm_head(model, quantizers)
+            self._quantize_lm_head(model, quantizers, block_quantizer.sample_weights)
 
         # Restore the original cache configuration.
         if self.orig_use_cache is not None:
@@ -462,7 +330,7 @@ class GPTQQuantizer(BaseQuantizer):
 
         return model
 
-    def _quantize_lm_head(self, model, quantizers):
+    def _quantize_lm_head(self, model, quantizers, sample_weights):
         """
         Apply GPTQ to the language-model output head.
 
@@ -524,9 +392,6 @@ class GPTQQuantizer(BaseQuantizer):
             chunk_size=gptq_conf.chunk_size,
         )
 
-        # Hook to collect (inp, out) for GPTQ. Same per-batch weight holder
-        # pattern as the layer loop in convert() (see _resolve_sample_weights).
-        sample_weights = self._resolve_sample_weights(gptq_conf)
         batch_weight = [(-1, None)]
 
         def add_batch():
