@@ -417,6 +417,18 @@ negative axes for the native fake-quantization call; the configured signed axis
 remains part of the frozen policy and checkpoint schema. Invalid axes and mismatched
 channel extents still reject before execution.
 
+Per-tensor UINT8 affine observers use Circle `QUANTIZE` rounding in eager fake
+quantization: exact half steps round away from zero before adding the zero point,
+then clamp to `[0, 255]`. Their backward pass uses the usual straight-through
+gradient within the representable range. Export lowers this operation to the
+existing UINT8 quantize/dequantize pair. Other affine dtypes and per-channel
+observers still use PyTorch's native fake-quantization kernels, whose exact half
+steps can differ from Circle. The reference runtime's fake-quantize mode checks
+the exported Circle behavior; target-device integer parity requires a separate
+backend check. Executing the intermediate `quantized_decomposed` graph with PyTorch
+may still round half steps differently; use the eager observer or Circle reference
+runtime for this parity check.
+
 ---
 
 ## 3. Wrapper Design

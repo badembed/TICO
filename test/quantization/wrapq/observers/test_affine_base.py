@@ -118,8 +118,7 @@ class TestAffineObserverBase(unittest.TestCase):
 
         x = torch.tensor([0.0, 0.05, 0.15])
         y = obs.fake_quant(x)
-        q = torch.round(x / scale) + zp
-        y_expected = (q - zp) * scale
+        y_expected = torch.tensor([0.0, 0.1, 0.2])
         self.assertTrue(torch.allclose(y, y_expected, atol=1e-6))
 
     def test_reset_clears_minmax_and_qparams(self):

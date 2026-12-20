@@ -35,9 +35,10 @@ _AFFINE_DTYPES = {
 def _integer_codes(value, dtype, qparam):
     _, storage_dtype, (minimum, maximum) = _AFFINE_DTYPES[dtype]
     scale, zero_point = qparam
-    return np.clip(np.rint(value / scale) + zero_point, minimum, maximum).astype(
-        storage_dtype
-    )
+    scaled = value / scale
+    # Circle QUANTIZE rounds exact halfway values away from zero.
+    rounded = np.copysign(np.floor(np.abs(scaled) + 0.5), scaled)
+    return np.clip(rounded + zero_point, minimum, maximum).astype(storage_dtype)
 
 
 class _MixedConcat(torch.nn.Module):
@@ -88,7 +89,8 @@ class MixedDtypeConcatExportTest(unittest.TestCase):
     def test_concat_requantizes_connections_and_preserves_external_contracts(self):
         samples = {
             "uint8": torch.tensor([[-0.5, 1.5, 2.5]]),
-            "uint4": torch.tensor([[0.5, 1.5, 2.5]]),
+            # -0.25 lies halfway between INT16 codes 0 and -1.
+            "uint4": torch.tensor([[-0.25, 1.5, 2.5]]),
             # INT16 -> UINT4 codes [15, 0, 11] (first two saturate).
             # INT16 -> UINT8 codes [119, 97, 109] without saturation.
             "int16": torch.tensor([[4.5, -1.0, 2.0]]),

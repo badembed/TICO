@@ -12,7 +12,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Per-tensor affine quantization used by output-range analysis."""
+"""Per-tensor affine quantization used by output-range analysis.
+
+UINT8 simulations and code histograms use Circle QUANTIZE's halfway rule.
+"""
 
 from __future__ import annotations
 
@@ -21,7 +24,11 @@ from dataclasses import dataclass, field
 
 import torch
 
-from tico.quantization.wrapq.dtypes import DType
+from tico.quantization.wrapq.dtypes import DType, UINT8
+from tico.quantization.wrapq.observers.circle_fake_quant import (
+    circle_fake_quantize_per_tensor,
+    round_half_away_from_zero,
+)
 from tico.quantization.wrapq.qscheme import QScheme
 
 
@@ -146,6 +153,14 @@ class OutputTensorQuantizer:
 
     def fake_quant(self, tensor: torch.Tensor) -> torch.Tensor:
         """Quantize and dequantize ``tensor`` with the frozen scalar grid."""
+        if self.policy.dtype == UINT8:
+            scale = torch.tensor(
+                self.qparams.scale, dtype=torch.float32, device=tensor.device
+            )
+            zero_point = torch.tensor(
+                self.qparams.zero_point, dtype=torch.int32, device=tensor.device
+            )
+            return circle_fake_quantize_per_tensor(tensor, scale, zero_point, 0, 255)
         return torch.fake_quantize_per_tensor_affine(
             tensor,
             scale=self.qparams.scale,
@@ -156,9 +171,14 @@ class OutputTensorQuantizer:
 
     def integer_codes(self, tensor: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Return unclamped and clamped integer codes."""
-        unclamped = (
-            torch.round(tensor.detach() / self.qparams.scale) + self.qparams.zero_point
-        )
+        if self.policy.dtype == UINT8:
+            scale = torch.tensor(
+                self.qparams.scale, dtype=torch.float32, device=tensor.device
+            )
+            rounded = round_half_away_from_zero(tensor.detach() / scale)
+        else:
+            rounded = torch.round(tensor.detach() / self.qparams.scale)
+        unclamped = rounded + self.qparams.zero_point
         clamped = unclamped.clamp(
             self.policy.quant_min,
             self.policy.quant_max,

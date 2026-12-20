@@ -40,6 +40,9 @@ import torch.nn.functional as F
 from tico.quantization.wrapq.mode import Mode
 from tico.quantization.wrapq.observers.affine_base import AffineObserverBase
 from tico.quantization.wrapq.observers.base import ObserverBase
+from tico.quantization.wrapq.observers.circle_fake_quant import (
+    circle_fake_quantize_per_tensor,
+)
 from tico.quantization.wrapq.observers.identity import IdentityObserver
 from tico.quantization.wrapq.wrappers.gemma4.embedding_scale_fusion import (
     FusedGemma4PLEEmbedding,
@@ -156,6 +159,8 @@ def _apply_observer_payload(
     scale = payload["scale"].to(x.device)
     zero_point = payload["zero_point"].to(x.device, dtype=torch.int)
     if payload["channel_axis"] is None:
+        if (int(payload["quant_min"]), int(payload["quant_max"])) == (0, 255):
+            return circle_fake_quantize_per_tensor(x, scale, zero_point, 0, 255)
         return torch.fake_quantize_per_tensor_affine(
             x,
             scale=scale,

@@ -33,6 +33,9 @@ from tico.passes.decompose_fake_quantize_tensor_qparams import (
 from tico.passes.fill_meta_val import FillMetaVal
 from tico.quantization.passes.fold_quant_ops import FoldQuantOps
 from tico.quantization.passes.remove_weight_dequant_op import RemoveWeightDequantOp
+from tico.quantization.wrapq.observers.circle_fake_quant import (
+    circle_fake_quantize_per_tensor,
+)
 from tico.serialize.quant_param import QPARAM_KEY
 
 from test.support.helper import num_of_ops
@@ -84,6 +87,47 @@ class DecomposeFakeQuantizeTensorQParamPerTensor(SinglePassValueTest):
         self.assertEqual(
             num_of_ops(
                 self.exported_program(),
+                [torch.ops.quantized_decomposed.dequantize_per_tensor.default],
+            ),
+            1,
+        )
+
+
+class CircleFakeQuantizeTensorQParamModule(torch.nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.register_buffer("scale", torch.tensor(0.5))
+        self.register_buffer("zero_point", torch.tensor(128, dtype=torch.int32))
+
+    def forward(self, input):
+        return circle_fake_quantize_per_tensor(
+            input, self.scale, self.zero_point, 0, 255
+        )
+
+    def get_example_inputs(self):
+        return (torch.tensor([-0.25, 0.25]),), {}
+
+
+class DecomposeCircleFakeQuantizeTensorQParamTest(PassTest):
+    def test_uint8_custom_operator_becomes_quantize_dequantize(self):
+        self.setup(CircleFakeQuantizeTensorQParamModule())
+        custom_target = torch.ops.tico.circle_fake_quantize_per_tensor.default
+        self.assertEqual(num_of_ops(self.ep, [custom_target]), 1)
+
+        self.run_pass(DecomposeFakeQuantizeTensorQParams())
+
+        self.assertEqual(num_of_ops(self.ep, [custom_target]), 0)
+        quant_nodes = [
+            node for node in self.ep.graph.nodes
+            if node.target == torch.ops.quantized_decomposed.quantize_per_tensor.default
+        ]
+        self.assertEqual(len(quant_nodes), 1)
+        quant = quant_nodes[0]
+        self.assertEqual(quant.args[1:], (0.5, 128, 0, 255))
+        self.assertEqual(quant.kwargs["dtype"], torch.uint8)
+        self.assertEqual(
+            num_of_ops(
+                self.ep,
                 [torch.ops.quantized_decomposed.dequantize_per_tensor.default],
             ),
             1,

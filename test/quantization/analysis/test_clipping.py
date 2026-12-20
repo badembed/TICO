@@ -35,6 +35,22 @@ class IdentityTuple(nn.Module):
 
 
 class OutputClippingTest(unittest.TestCase):
+    def test_uint8_output_analysis_uses_circle_halfway_rounding(self) -> None:
+        from tico.quantization.analysis import OutputTensorQuantizer
+
+        quantizer = OutputTensorQuantizer.from_range(
+            "x", AffineQuantizationPolicy.uint8(), -64.0, 63.5
+        )
+        values = torch.tensor([-0.25, 0.25])
+        torch.testing.assert_close(
+            quantizer.fake_quant(values),
+            torch.tensor([-0.5, 0.5]),
+            rtol=0,
+            atol=0,
+        )
+        _, codes = quantizer.integer_codes(values)
+        torch.testing.assert_close(codes, torch.tensor([127, 129]))
+
     def test_percentile_can_reduce_error_for_rare_outlier(self) -> None:
         model = IdentityTuple()
         values = torch.cat((torch.linspace(-1.0, 1.0, 100_000), torch.tensor([100.0])))

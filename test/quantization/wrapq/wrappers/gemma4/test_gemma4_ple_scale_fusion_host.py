@@ -23,6 +23,7 @@ import torch
 import torch.nn.functional as F
 
 from tico.quantization.wrapq.wrappers.gemma4.ple_embedding_host import (
+    _apply_observer_payload,
     Gemma4PLEEmbeddingHostTable,
 )
 
@@ -68,6 +69,16 @@ def payload(version=2, quantized=True):
 
 
 class TestGemma4PLEScaleFusionHost(unittest.TestCase):
+    def test_uint8_payload_replays_observer_halfway_rounding(self):
+        grid = observer(0.5)
+        grid["zero_point"] = torch.tensor(128, dtype=torch.int)
+        grid["quant_min"] = 0
+        grid["quant_max"] = 255
+        actual = _apply_observer_payload(torch.tensor([-0.25, 0.25]), grid)
+        torch.testing.assert_close(
+            actual, torch.tensor([-0.5, 0.5]), atol=0, rtol=0
+        )
+
     def test_fused_quantized_payload_bypasses_scale_observer(self):
         artifact = payload()
         # FQ(1; scale=.6) is 1.2, not 1. Merely multiplying by a quantized

@@ -24,6 +24,9 @@ from tico.quantization.wrapq.observers.base import (
     ObserverBase,
     ObserverNotReadyError,
 )
+from tico.quantization.wrapq.observers.circle_fake_quant import (
+    circle_fake_quantize_per_tensor,
+)
 from tico.quantization.wrapq.qscheme import QScheme
 
 
@@ -611,6 +614,10 @@ class AffineObserverBase(ObserverBase):
         zp = self._cached_zp.to(x.device, dtype=torch.int)
 
         if self.channel_axis is None:
+            if self.dtype == UINT8:
+                return circle_fake_quantize_per_tensor(
+                    x, scale, zp, self.dtype.qmin, self.dtype.qmax
+                )
             return torch.fake_quantize_per_tensor_affine(
                 x,
                 scale=scale,

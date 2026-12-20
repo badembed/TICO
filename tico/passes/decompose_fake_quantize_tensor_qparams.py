@@ -192,6 +192,10 @@ class DecomposeFakeQuantizeTensorQParams(PassBase):
     to the scalar qparams accepted by the Q/DQ operators. Disabled cachemask sites
     bypass Q/DQ without inspecting scale/zp.
 
+    The internal Circle UINT8 fake-quant operator follows the same tensor-qparam
+    export path. Its Q/DQ pair is a logical Circle quantization boundary; running
+    the intermediate Q/DQ graph in PyTorch may use a different halfway rule.
+
     Cachemask fake quantization also requires a constant enable flag. When disabled,
     it clones the input and produces an all-true mask without applying Q/DQ.
     Enabled mask outputs are unsupported and rejected rather than discarded.
@@ -274,6 +278,12 @@ class DecomposeFakeQuantizeTensorQParams(PassBase):
         gm = exported_program.graph_module
         g = gm.graph
         qd = torch.ops.quantized_decomposed  # type: ignore[return]
+        circle_fake_quant = getattr(
+            torch.ops.tico, "circle_fake_quantize_per_tensor", None
+        )
+        circle_fake_quant_target = (
+            circle_fake_quant.default if circle_fake_quant is not None else None
+        )
         _const_cache: Dict[Union[str, bool, int, float], Union[bool, int, float]] = {}
         _buffers = _BufferLookup(exported_program)
 
@@ -421,16 +431,22 @@ class DecomposeFakeQuantizeTensorQParams(PassBase):
                     for value in values:
                         value.replace_all_uses_with(dequant)
                 modified = True
-            if (
-                node.target
-                == torch.ops.aten.fake_quantize_per_tensor_affine.tensor_qparams
+            if node.target in (
+                torch.ops.aten.fake_quantize_per_tensor_affine.tensor_qparams,
+                circle_fake_quant_target,
             ):
+                # The custom eager operator is defined only for the UINT8 grid.
                 fq_args = FakeQuantizePerTensorTQParamArgs(*node.args, **node.kwargs)
                 tensor = fq_args.input
                 s = fq_args.scale
                 zp = fq_args.zero_point
                 quant_min = fq_args.quant_min
                 quant_max = fq_args.quant_max
+                if node.target == circle_fake_quant_target and (
+                    quant_min,
+                    quant_max,
+                ) != (0, 255):
+                    raise RuntimeError("Circle fake quantization supports UINT8 only")
 
                 # Get constant tensors
                 ep = exported_program
