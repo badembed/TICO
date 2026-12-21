@@ -29,6 +29,7 @@ class AffineObserverBase(ObserverBase):
     max_val: torch.Tensor
     _cached_scale: torch.Tensor
     _cached_zp: torch.Tensor
+    rounding_counts: Optional[torch.Tensor] = None
 
     def __init__(
         self,
@@ -143,6 +144,30 @@ class AffineObserverBase(ObserverBase):
         self._cached_scale, self._cached_zp = scale, zp
         return scale, zp
 
+    @torch.no_grad()
+    def _count_rounding(
+        self, x: torch.Tensor, scale: torch.Tensor, zp: torch.Tensor
+    ) -> None:
+        if self.channel_axis is not None:
+            shape = [1] * x.ndim
+            shape[self.channel_axis] = -1
+            scale, zp = scale.reshape(shape), zp.reshape(shape)
+
+        # Compare both tie rules on the same quotient, before adding zero point.
+        scaled = (x if x.dtype == torch.float64 else x.float()) / scale
+        ties = scaled.frac().abs() == 0.5
+        mismatch = ties & (scaled.trunc().remainder(2) == 0)
+        # Outside the code range both neighbors clip to the same endpoint.
+        zp = zp.long()
+        mismatch &= scaled > self.dtype.qmin - zp
+        mismatch &= scaled < self.dtype.qmax - zp
+
+        assert self.rounding_counts is not None
+        self.rounding_counts = self.rounding_counts.to(x.device)
+        self.rounding_counts[0] += x.numel()
+        self.rounding_counts[1] += ties.sum()
+        self.rounding_counts[2] += mismatch.sum()
+
     def fake_quant(self, x: torch.Tensor) -> torch.Tensor:
         if not self.has_qparams:
             raise RuntimeError(
@@ -151,6 +176,8 @@ class AffineObserverBase(ObserverBase):
 
         scale = self._cached_scale.to(x.device)
         zp = self._cached_zp.to(x.device, dtype=torch.int)
+        if self.rounding_counts is not None:
+            self._count_rounding(x, scale, zp)
 
         orig_dtype = x.dtype
 

@@ -36,6 +36,7 @@
 # =============================================================================
 
 import argparse
+import csv
 import math
 import os
 import sys
@@ -501,6 +502,12 @@ def build_parser() -> argparse.ArgumentParser:
         help="tasks to be evaluated using lm_eval, e.g. `winogrande,arc_easy,arc_challenge,openbookqa,mmlu_pro,ifeval,bbh`",
     )
     parser.add_argument(
+        "--rounding_stats",
+        type=pathlib.Path,
+        metavar="CSV",
+        help="Count affine activation rounding differences during quantization and evaluation.",
+    )
+    parser.add_argument(
         "--skip_fp32_ppl",
         action="store_true",
         help="Skip perplexity evaluation of the original model before quantization.",
@@ -772,7 +779,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_args():
     parser = build_parser()
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.rounding_stats and args.no_PTQ:
+        parser.error("--rounding_stats requires PTQ")
+    return args
 
 
 def print_cmd(args) -> None:
@@ -964,6 +974,28 @@ def clear_gptq_quantizers(model: torch.nn.Module) -> None:
         delattr(model, "quantizers")
     if hasattr(model, "wrapped") and hasattr(model.wrapped, "quantizers"):
         delattr(model.wrapped, "quantizers")
+
+
+def enable_rounding_stats(model: torch.nn.Module) -> None:
+    for obs in model.modules():
+        if isinstance(obs, AffineObserverBase) and obs.name not in ("weight", "bias"):
+            obs.rounding_counts = torch.zeros(3, dtype=torch.long)
+
+
+def save_rounding_stats(model: torch.nn.Module, path: pathlib.Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("w", newline="", encoding="utf-8") as stream:
+        writer = csv.writer(stream)
+        writer.writerow(["observer", "elements", "tie_pct", "mismatch_pct"])
+        for name, obs in model.named_modules():
+            if not isinstance(obs, AffineObserverBase) or obs.rounding_counts is None:
+                continue
+            total, ties, mismatches = obs.rounding_counts.tolist()
+            obs.rounding_counts = None
+            if total:
+                writer.writerow(
+                    [name, total, 100 * ties / total, 100 * mismatches / total]
+                )
 
 
 def print_minmax_values(model: torch.nn.Module) -> None:
@@ -3638,6 +3670,8 @@ def quantize_using_PTQ(q_m, calib_inputs, args):
         profile=args.profile,
     )
     q_m = prepare(q_m, qcfg)
+    if args.rounding_stats:
+        enable_rounding_stats(q_m)
 
     print("Calibrating PTQ observers…")
 
@@ -3735,6 +3769,8 @@ def quantize_using_PTQ_and_LlamaGPTQ(model, calib_inputs, args, sample_weights=N
         profile=args.profile,
     )
     q_m = prepare(model, qcfg)
+    if args.rounding_stats:
+        enable_rounding_stats(q_m)
 
     # Step 2: LlamaGPTQ prepare + calibration
     # Temporarily remove the PTQ quantizer attribute so that the second
@@ -5521,6 +5557,8 @@ def main():
         q_m = quantize_using_PTQ(model, calib_inputs, args)
 
     evaluate(q_m, tokenizer, dataset_test, args, calib_inputs)
+    if args.rounding_stats:
+        save_rounding_stats(q_m, args.rounding_stats)
     save_requested_artifacts(q_m, tokenizer, calib_inputs, args, sample_weights)
 
 
