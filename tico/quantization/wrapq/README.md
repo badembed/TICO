@@ -87,6 +87,36 @@ dtype, scheme, or per-module granularity.
 **Ready-to-run examples** for PTQ and wrapper usage can be found in the `examples/` folder,
 including quantization flows for nn.Linear, LLaMA MLPs, and full decoder layers.
 
+### Compare activation rounding
+
+Add these options to `examples/quantize_full_qmodel_with_gptq.py` or
+`run_ppl_782.sh` to write a CSV after quantization and before evaluation.
+
+```bash
+--rounding_stats ppl-782/rounding.csv --rounding_stats_batches 4
+```
+
+The script replays up to the first four calibration batches by default.
+Only the original WrapQ output goes to the next operation. The report includes
+one row per active affine activation observer, identified by its full module
+path. Weights, identity observers and MX formats are excluded. For example,
+use `--linear_io_qdtype uint8` to measure affine linear activations in a preset
+that otherwise uses MXINT8.
+
+Both rounding rules use the same FP32 `x / scale` and zero point. Percentages
+and mean squared errors use all elements across all calls to that observer.
+
+| CSV fields | Meaning |
+| --- | --- |
+| `observer`, `dtype`, `elements` | Observer path, quantized type and element count |
+| `ties`, `tie_pct` | Exact half steps before clipping |
+| `code_mismatches`, `code_mismatch_pct` | Different codes after rounding half to even vs. half away from zero, adding the zero point and clipping |
+| `mse` | Mean squared difference between the two dequantized outputs |
+| `wrapq_output_mismatch_pct`, `wrapq_output_mse` | Actual WrapQ output compared with the simulated Circle half-away output, including any precision differences |
+
+The report measures local differences at frozen activation boundaries. It does
+not run a Circle model or recalibrate GPTQ.
+
 ---
 
 ## 5. Extensibility

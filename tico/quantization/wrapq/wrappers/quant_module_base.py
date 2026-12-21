@@ -13,9 +13,10 @@
 # limitations under the License.
 
 from abc import ABC, abstractmethod
-from typing import Any, cast, Iterable, Optional, Tuple
+from typing import Any, Callable, cast, Iterable, Optional, Tuple
 
 import torch.nn as nn
+from torch import Tensor
 
 from tico.quantization.config.ptq import PTQConfig
 from tico.quantization.config.utils import auto_qscheme_for, dtype_is_unsigned
@@ -46,6 +47,8 @@ class QuantModuleBase(nn.Module, ABC):
     • Provide helper `_fq(x, observer)` (“fake-quant or collect”) so
       subclasses write arithmetic code without boilerplate.
     """
+
+    _activation_hook: Optional[Callable[[ObserverBase, Tensor, Tensor], None]] = None
 
     def __init__(
         self, qcfg: Optional[PTQConfig] = None, *, fp_name: Optional[str] = None
@@ -149,7 +152,10 @@ class QuantModuleBase(nn.Module, ABC):
             obs.collect(x.detach(), **kwargs)
             return x
         if self._mode is Mode.QUANT:
-            return obs.fake_quant(x)
+            output = obs.fake_quant(x)
+            if self._activation_hook is not None:
+                self._activation_hook(obs, x, output)
+            return output
         return x  # NO_QUANT
 
     @abstractmethod

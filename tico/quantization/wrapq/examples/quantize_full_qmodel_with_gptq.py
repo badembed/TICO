@@ -85,6 +85,7 @@ from tico.quantization.wrapq.dtypes import DType
 from tico.quantization.wrapq.observers.affine_base import AffineObserverBase
 from tico.quantization.wrapq.qscheme import QScheme
 from tico.quantization.wrapq.utils.metrics import perplexity
+from tico.quantization.wrapq.utils.rounding_stats import collect_rounding_stats
 from tico.quantization.wrapq.wrappers.llama.export_adapters import (
     LlamaLMHeadExportAdapter,
     LlamaTokenEmbeddingExportAdapter,
@@ -506,6 +507,18 @@ def build_parser() -> argparse.ArgumentParser:
         help="Skip perplexity evaluation of the original model before quantization.",
     )
     parser.add_argument(
+        "--rounding_stats",
+        type=pathlib.Path,
+        metavar="CSV",
+        help="Compare affine activation rounding on frozen calibration batches.",
+    )
+    parser.add_argument(
+        "--rounding_stats_batches",
+        type=int,
+        default=4,
+        help="Maximum calibration batches for --rounding_stats (default: 4).",
+    )
+    parser.add_argument(
         "--eval_calib_ppl",
         action="store_true",
         help=(
@@ -772,7 +785,13 @@ def build_parser() -> argparse.ArgumentParser:
 
 def parse_args():
     parser = build_parser()
-    return parser.parse_args()
+    args = parser.parse_args()
+    if args.rounding_stats is not None:
+        if args.no_PTQ:
+            parser.error("--rounding_stats requires PTQ activation observers")
+        if args.rounding_stats_batches < 1:
+            parser.error("--rounding_stats_batches must be positive")
+    return args
 
 
 def print_cmd(args) -> None:
@@ -5519,6 +5538,15 @@ def main():
     else:
         model = apply_gptq(model, calib_inputs, args, sample_weights)
         q_m = quantize_using_PTQ(model, calib_inputs, args)
+
+    if args.rounding_stats is not None:
+        batches = calib_inputs[: args.rounding_stats_batches]
+        collect_rounding_stats(
+            q_m.eval(), (batch.to(device) for batch in batches), args.rounding_stats
+        )
+        print(
+            f"Affine rounding statistics ({len(batches)} batches): {args.rounding_stats}"
+        )
 
     evaluate(q_m, tokenizer, dataset_test, args, calib_inputs)
     save_requested_artifacts(q_m, tokenizer, calib_inputs, args, sample_weights)
