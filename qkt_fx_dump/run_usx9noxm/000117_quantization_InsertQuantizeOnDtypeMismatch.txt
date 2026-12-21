@@ -1,0 +1,47 @@
+quantization_InsertQuantizeOnDtypeMismatch
+Pass manager round: 1
+Reported modified: False
+
+FX graph
+%_prop_tensor_constant0 = placeholder[_prop_tensor_constant0](args=(), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.uint8)
+  qparam: QuantParam(scale=[0.5, 0.5], zero_point=[2, 2], quantized_dimension=0, min=None, max=None, dtype='uint8')
+%_prop_tensor_constant1 = placeholder[_prop_tensor_constant1](args=(), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.uint8)
+  qparam: QuantParam(scale=[0.5, 0.5], zero_point=[2, 2], quantized_dimension=0, min=None, max=None, dtype='uint8')
+%_prop_tensor_constant2 = placeholder[_prop_tensor_constant2](args=(), kwargs={})
+  val: Tensor(shape=(4, 3), dtype=torch.uint8)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%ids = placeholder[ids](args=(), kwargs={})
+  val: Tensor(shape=(1, 3), dtype=torch.int32)
+%embedding = call_function[aten.embedding.default](args=(%_prop_tensor_constant2, %ids), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%linear = call_function[aten.linear.default](args=(%embedding, %_prop_tensor_constant1), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%linear_1 = call_function[aten.linear.default](args=(%embedding, %_prop_tensor_constant0), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%permute = call_function[aten.permute.default](args=(%linear_1, [0, 2, 1]), kwargs={})
+  val: Tensor(shape=(1, 2, 3), dtype=torch.float32)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%bmm = call_function[aten.bmm.default](args=(%linear, %permute), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+  qparam: QuantParam(scale=[0.25], zero_point=[3], quantized_dimension=None, min=None, max=None, dtype='uint8')
+%output = output[output](args=((%bmm,),), kwargs={})
+
+Graph signature
+
+# inputs
+_prop_tensor_constant0: CONSTANT_TENSOR target='_prop_tensor_constant0' persistent=True
+_prop_tensor_constant1: CONSTANT_TENSOR target='_prop_tensor_constant1' persistent=True
+_prop_tensor_constant2: CONSTANT_TENSOR target='_prop_tensor_constant2' persistent=True
+ids: USER_INPUT
+
+# outputs
+bmm: USER_OUTPUT
+
+
+Range constraints
+{}

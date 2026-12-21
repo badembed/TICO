@@ -1,0 +1,79 @@
+legalize_RemoveRedundantReshapePattern2
+Pass manager round: 3
+Reported modified: False
+
+FX graph
+%p_embedding_weight = placeholder[p_embedding_weight](args=(), kwargs={})
+  val: Tensor(shape=(4, 3), dtype=torch.float32)
+%p_qproj_weight = placeholder[p_qproj_weight](args=(), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.float32)
+%p_kproj_weight = placeholder[p_kproj_weight](args=(), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.float32)
+%b_weight_scales = placeholder[b_weight_scales](args=(), kwargs={})
+  val: Tensor(shape=(2,), dtype=torch.float32)
+%b_weight_zero_points = placeholder[b_weight_zero_points](args=(), kwargs={})
+  val: Tensor(shape=(2,), dtype=torch.int32)
+%ids = placeholder[ids](args=(), kwargs={})
+  val: Tensor(shape=(1, 3), dtype=torch.int32)
+%quantize_per_tensor = call_function[quantized_decomposed.quantize_per_tensor.default](args=(%p_embedding_weight, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(4, 3), dtype=torch.uint8)
+%dequantize_per_tensor = call_function[quantized_decomposed.dequantize_per_tensor.default](args=(%quantize_per_tensor, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(4, 3), dtype=torch.float32)
+%embedding = call_function[aten.embedding.default](args=(%dequantize_per_tensor, %ids), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+%quantize_per_tensor_1 = call_function[quantized_decomposed.quantize_per_tensor.default](args=(%embedding, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.uint8)
+%dequantize_per_tensor_1 = call_function[quantized_decomposed.dequantize_per_tensor.default](args=(%quantize_per_tensor_1, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+%quantize_per_channel = call_function[quantized_decomposed.quantize_per_channel.default](args=(%p_qproj_weight, %b_weight_scales, %b_weight_zero_points, 0, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.uint8)
+%dequantize_per_channel = call_function[quantized_decomposed.dequantize_per_channel.default](args=(%quantize_per_channel, %b_weight_scales, %b_weight_zero_points, 0, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.float32)
+%linear = call_function[aten.linear.default](args=(%dequantize_per_tensor_1, %dequantize_per_channel), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+%quantize_per_tensor_2 = call_function[quantized_decomposed.quantize_per_tensor.default](args=(%linear, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.uint8)
+%dequantize_per_tensor_2 = call_function[quantized_decomposed.dequantize_per_tensor.default](args=(%quantize_per_tensor_2, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+%quantize_per_channel_1 = call_function[quantized_decomposed.quantize_per_channel.default](args=(%p_kproj_weight, %b_weight_scales, %b_weight_zero_points, 0, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.uint8)
+%dequantize_per_channel_1 = call_function[quantized_decomposed.dequantize_per_channel.default](args=(%quantize_per_channel_1, %b_weight_scales, %b_weight_zero_points, 0, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(2, 3), dtype=torch.float32)
+%linear_1 = call_function[aten.linear.default](args=(%dequantize_per_tensor_1, %dequantize_per_channel_1), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+%quantize_per_tensor_3 = call_function[quantized_decomposed.quantize_per_tensor.default](args=(%linear_1, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.uint8)
+%dequantize_per_tensor_3 = call_function[quantized_decomposed.dequantize_per_tensor.default](args=(%quantize_per_tensor_3, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+%permute = call_function[aten.permute.default](args=(%dequantize_per_tensor_3, [0, 2, 1]), kwargs={})
+  val: Tensor(shape=(1, 2, 3), dtype=torch.float32)
+%reshape_default = call_function[aten.reshape.default](args=(%dequantize_per_tensor_2, [1, 3, 2]), kwargs={})
+  val: Tensor(shape=(1, 3, 2), dtype=torch.float32)
+%reshape_default_1 = call_function[aten.reshape.default](args=(%permute, [1, 2, 3]), kwargs={})
+  val: Tensor(shape=(1, 2, 3), dtype=torch.float32)
+%bmm = call_function[aten.bmm.default](args=(%reshape_default, %reshape_default_1), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+%reshape_default_2 = call_function[aten.reshape.default](args=(%bmm, [1, 3, 3]), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+%quantize_per_tensor_4 = call_function[quantized_decomposed.quantize_per_tensor.default](args=(%reshape_default_2, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.uint8)
+%dequantize_per_tensor_4 = call_function[quantized_decomposed.dequantize_per_tensor.default](args=(%quantize_per_tensor_4, 0.25, 3, 0, 255, torch.uint8), kwargs={})
+  val: Tensor(shape=(1, 3, 3), dtype=torch.float32)
+%output = output[output](args=((%dequantize_per_tensor_4,),), kwargs={})
+
+Graph signature
+
+# inputs
+p_embedding_weight: PARAMETER target='embedding.weight'
+p_qproj_weight: PARAMETER target='qproj.weight'
+p_kproj_weight: PARAMETER target='kproj.weight'
+b_weight_scales: BUFFER target='weight_scales' persistent=True
+b_weight_zero_points: BUFFER target='weight_zero_points' persistent=True
+ids: USER_INPUT
+
+# outputs
+dequantize_per_tensor_4: USER_OUTPUT
+
+
+Range constraints
+{}
