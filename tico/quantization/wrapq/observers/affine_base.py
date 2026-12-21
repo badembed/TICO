@@ -30,6 +30,7 @@ class AffineObserverBase(ObserverBase):
     _cached_scale: torch.Tensor
     _cached_zp: torch.Tensor
     rounding_counts: Optional[torch.Tensor] = None
+    rounding_override: Optional[str] = None
 
     def __init__(
         self,
@@ -144,15 +145,20 @@ class AffineObserverBase(ObserverBase):
         self._cached_scale, self._cached_zp = scale, zp
         return scale, zp
 
-    @torch.no_grad()
-    def _count_rounding(
+    def _broadcast_qparams(
         self, x: torch.Tensor, scale: torch.Tensor, zp: torch.Tensor
-    ) -> None:
+    ) -> Tuple[torch.Tensor, torch.Tensor]:
         if self.channel_axis is not None:
             shape = [1] * x.ndim
             shape[self.channel_axis] = -1
             scale, zp = scale.reshape(shape), zp.reshape(shape)
+        return scale, zp
 
+    @torch.no_grad()
+    def _count_rounding(
+        self, x: torch.Tensor, scale: torch.Tensor, zp: torch.Tensor
+    ) -> None:
+        scale, zp = self._broadcast_qparams(x, scale, zp)
         # Compare both tie rules on the same quotient, before adding zero point.
         scaled = (x if x.dtype == torch.float64 else x.float()) / scale
         ties = scaled.frac().abs() == 0.5
@@ -178,6 +184,21 @@ class AffineObserverBase(ObserverBase):
         zp = self._cached_zp.to(x.device, dtype=torch.int)
         if self.rounding_counts is not None:
             self._count_rounding(x, scale, zp)
+
+        if self.rounding_override is not None:
+            # Use identical arithmetic for both PPL runs except at exact ties.
+            scale, zp = self._broadcast_qparams(x, scale, zp)
+            dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
+            scale = scale.to(dtype)
+            scaled = x.to(dtype) / scale
+            rounded = scaled.round()
+            if self.rounding_override == "half_away_from_zero":
+                ties = scaled.frac().abs() == 0.5
+                rounded = torch.where(ties, scaled.trunc() + scaled.sign(), rounded)
+            elif self.rounding_override != "half_to_even":
+                raise ValueError(f"Unknown rounding rule: {self.rounding_override}")
+            codes = (rounded + zp).clamp(self.dtype.qmin, self.dtype.qmax)
+            return (codes - zp) * scale
 
         orig_dtype = x.dtype
 

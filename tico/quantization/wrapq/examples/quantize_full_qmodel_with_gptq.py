@@ -502,6 +502,11 @@ def build_parser() -> argparse.ArgumentParser:
         help="tasks to be evaluated using lm_eval, e.g. `winogrande,arc_easy,arc_challenge,openbookqa,mmlu_pro,ifeval,bbh`",
     )
     parser.add_argument(
+        "--compare_rounding_ppl",
+        action="store_true",
+        help="Compare Wikitext-2 PPL for two activation rounding rules after PTQ.",
+    )
+    parser.add_argument(
         "--rounding_stats",
         type=pathlib.Path,
         metavar="CSV",
@@ -780,8 +785,8 @@ def build_parser() -> argparse.ArgumentParser:
 def parse_args():
     parser = build_parser()
     args = parser.parse_args()
-    if args.rounding_stats and args.no_PTQ:
-        parser.error("--rounding_stats requires PTQ")
+    if args.no_PTQ and (args.rounding_stats or args.compare_rounding_ppl):
+        parser.error("Activation rounding experiments require PTQ")
     return args
 
 
@@ -976,10 +981,15 @@ def clear_gptq_quantizers(model: torch.nn.Module) -> None:
         delattr(model.wrapped, "quantizers")
 
 
-def enable_rounding_stats(model: torch.nn.Module) -> None:
+def affine_activation_observers(model: torch.nn.Module):
     for obs in model.modules():
         if isinstance(obs, AffineObserverBase) and obs.name not in ("weight", "bias"):
-            obs.rounding_counts = torch.zeros(3, dtype=torch.long)
+            yield obs
+
+
+def enable_rounding_stats(model: torch.nn.Module) -> None:
+    for obs in affine_activation_observers(model):
+        obs.rounding_counts = torch.zeros(3, dtype=torch.long)
 
 
 def save_rounding_stats(model: torch.nn.Module, path: pathlib.Path) -> None:
@@ -3883,13 +3893,36 @@ def evaluate(q_m, tokenizer, dataset_test, args, calib_inputs=None):
     """
     print("\nCalculating perplexities …")
     enc = tokenizer("\n\n".join(dataset_test["text"]), return_tensors="pt")
-    ppl_uint8 = perplexity(
-        q_m, enc, args.device, max_length=args.max_seq_len, stride=args.max_seq_len
-    )
 
-    print("\n┌── Wikitext-2 test perplexity ─────────────")
-    print(f"│ int16 : {ppl_uint8:8.2f}")
-    print("└───────────────────────────────────────────")
+    def test_ppl():
+        return perplexity(
+            q_m, enc, args.device, max_length=args.max_seq_len, stride=args.max_seq_len
+        )
+
+    if args.compare_rounding_ppl:
+        q_m.eval()
+        observers = list(affine_activation_observers(q_m))
+        if not observers:
+            raise ValueError("The PPL comparison requires affine activation observers.")
+        results = {}
+        try:
+            for rule in ("half_to_even", "half_away_from_zero"):
+                for obs in observers:
+                    obs.rounding_override = rule
+                print(f"Wikitext-2 activation rounding: {rule}")
+                results[rule] = test_ppl()
+                print(f"PPL {rule}: {results[rule]:.8f}")
+        finally:
+            for obs in observers:
+                obs.rounding_override = None
+        baseline = results["half_to_even"]
+        delta = results["half_away_from_zero"] - baseline
+        print(f"PPL delta (away - even): {delta:+.8f} ({delta / baseline:+.6%})")
+    else:
+        ppl_uint8 = test_ppl()
+        print("\n┌── Wikitext-2 test perplexity ─────────────")
+        print(f"│ int16 : {ppl_uint8:8.2f}")
+        print("└───────────────────────────────────────────")
 
     if args.eval_calib_ppl and calib_inputs is not None:
         print("\nCalculating perplexity on calibration dataset …")
