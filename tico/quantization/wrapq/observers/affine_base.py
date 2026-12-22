@@ -162,6 +162,8 @@ class AffineObserverBase(ObserverBase):
         # Compare both tie rules on the same quotient, before adding zero point.
         scaled = (x if x.dtype == torch.float64 else x.float()) / scale
         ties = scaled.frac().abs() == 0.5
+        # 2.5 -trunc> 2 -remainder> 0 (even)
+        # 3.5 -trunc> 3 -remainder> 1 (uneven)
         mismatch = ties & (scaled.trunc().remainder(2) == 0)
         # Outside the code range both neighbors clip to the same endpoint.
         zp = zp.long()
@@ -186,17 +188,26 @@ class AffineObserverBase(ObserverBase):
             self._count_rounding(x, scale, zp)
 
         if self.rounding_override is not None:
-            # Use identical arithmetic for both PPL runs except at exact ties.
             scale, zp = self._broadcast_qparams(x, scale, zp)
             dtype = torch.float64 if x.dtype == torch.float64 else torch.float32
             scale = scale.to(dtype)
+            zp = zp.to(dtype)
             scaled = x.to(dtype) / scale
-            rounded = scaled.round()
-            if self.rounding_override == "half_away_from_zero":
+
+            if self.rounding_override == "half_to_even":
+                rounded = scaled.round()
+
+            elif self.rounding_override == "half_away_from_zero":
                 ties = scaled.frac().abs() == 0.5
-                rounded = torch.where(ties, scaled.trunc() + scaled.sign(), rounded)
-            elif self.rounding_override != "half_to_even":
-                raise ValueError(f"Unknown rounding rule: {self.rounding_override}")
+                away = scaled.trunc() + scaled.sign()
+                rounded = torch.where(ties, away, scaled.round())
+
+            else:
+                raise ValueError(
+                    f"Unknown rounding rule: {self.rounding_override!r}; "
+                    f"expected 'half_to_even' or 'half_away_from_zero'"
+                )
+
             codes = (rounded + zp).clamp(self.dtype.qmin, self.dtype.qmax)
             return (codes - zp) * scale
 
