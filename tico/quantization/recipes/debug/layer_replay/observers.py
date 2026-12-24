@@ -206,6 +206,11 @@ def replay_linear(
     report = calibrate(
         prepared, data_factory=inputs, forward_fn=lambda m, x: m(x.to(device))
     )
+    if isinstance(local.obs_act_in, MXObserver) and not report.runtime_passes:
+        # In the full model, other layers drive CALIB even when this Linear
+        # has no collecting sites. Preserve their ordered shape observations.
+        for x in inputs():
+            local.obs_act_in.observe_shape_only(x)
     frozen = convert(prepared).wrapped
     validate_frozen_model(frozen)
     frozen.obs_act_in.require_frozen()

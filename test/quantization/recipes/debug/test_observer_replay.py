@@ -501,6 +501,19 @@ class TestObserverReplayIntegration(_ReplayFixture):
             self.assertEqual((group["forwards"], group["events"]), (18, 18))
         self.assertEqual(result["results"][1]["verification"], "exact")
 
+    def test_mx_shape_without_local_runtime_pass_matches_full_ptq(self):
+        path = "model.language_model.layers.0.mlp.down_proj"
+        self.cfg["pipeline"][1]["raw_overrides"] = {
+            f"{path}.act_out": {"kind": "no_quant"}
+        }
+        self.options["candidates"] = [_candidates()[-1]]
+        self.options["verify_full_ptq"] = ["mx8"]
+        result = run_observer_replay(self.cfg, self.root / "mx")
+        row = result["results"][1]
+        self.assertEqual(row["passes"][f"{path}.act_in"], 0)
+        self.assertEqual(row["sites"][f"{path}.act_in"]["shape"][:2], (1, 1))
+        self.assertEqual(row["verification"], "exact")
+
     def test_disk_restore_changed_candidates_and_damage(self):
         folder = self.root / "cache"
         self.options["cache"].update(storage="disk", mode="save", path=str(folder))
