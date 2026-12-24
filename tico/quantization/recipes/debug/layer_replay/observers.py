@@ -155,9 +155,9 @@ def scoped_configs(ctx, stage, candidate, target, owners):
     result = {}
     # Creating a child normalizes its entire override subtree. Share common
     # read-only ancestors across targets in the same candidate.
-    scopes = {(): config}
+    scopes: dict[tuple[str, ...], PTQConfig] = {(): config}
     for path, owner in owners.items():
-        prefix = ()
+        prefix: tuple[str, ...] = ()
         for key in path.split(".")[:-1]:
             child = (*prefix, key)
             if child not in scopes:

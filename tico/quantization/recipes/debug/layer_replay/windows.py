@@ -30,7 +30,7 @@ from tico.quantization.wrapq.utils.metrics import _render_chat_prefix
 
 
 def documents(rows):
-    lines = []
+    lines: list[str] = []
     for row in rows:
         text = row["text"].strip()
         if re.fullmatch(r"= [^=]+ =", text):

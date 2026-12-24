@@ -167,7 +167,9 @@ class TestObserverReplayParity(unittest.TestCase):
 
                 def full(spec):
                     config = PTQConfig(weight=affine(DType.uint(bits)))
-                    config.set_override("0.act_in", quant_spec_from_config(spec))
+                    override = quant_spec_from_config(spec)
+                    assert override is not None
+                    config.set_override("0.act_in", override)
                     model = prepare(source, config, inplace=False)
                     inject_gptq_qparams(model, {"0": q})
                     owner = model[0].wrapped

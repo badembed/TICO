@@ -46,24 +46,23 @@ class TestGPTQCheckpointIO(unittest.TestCase):
         self.path = Path(temp.name) / "w0.pt"
         self.addCleanup(torch.set_rng_state, torch.get_rng_state())
         torch.manual_seed(17)
-        model = torch.nn.Sequential(
-            torch.nn.Linear(4, 4), torch.nn.Linear(4, 4), torch.nn.Linear(4, 4)
-        )
-        model[2].weight = model[0].weight
+        layers = [torch.nn.Linear(4, 4) for _ in range(3)]
+        layers[2].weight = layers[0].weight
+        model = torch.nn.Sequential(*layers)
         self.ctx = RecipeContext(
             {"model": {"name_or_path": "tiny", "hf_token": "never-save-this"}},
             _Adapter(),
             model=model,
         )
-        model.quantizers = {}
+        self.ctx.model.quantizers = {}
         for index, bits in enumerate((4, 8)):
             q = Quantizer()
             q.configure(bits, perchannel=True, sym=False)
             q.find_params(model[index].weight, weight=True)
-            model.quantizers[str(index)] = q
+            self.ctx.model.quantizers[str(index)] = q
         self.config = Gemma4GPTQConfig(weight_bits=4, weight_bits_overrides={"1": 8})
         self.save()
-        del model.quantizers
+        del self.ctx.model.quantizers
 
     def save(self):
         save_gptq_checkpoint(

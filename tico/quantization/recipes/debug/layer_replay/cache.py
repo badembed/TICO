@@ -65,7 +65,7 @@ def input_id(inputs):
 
 def _baseline_keys(model):
     # Parameters already came from W0. Only persist the WrapQ lifecycle state.
-    keys = set()
+    keys: set[str] = set()
     for name, module in model.named_modules(remove_duplicate=False):
         prefix = f"{name}." if name else ""
         if isinstance(module, ObserverBase):

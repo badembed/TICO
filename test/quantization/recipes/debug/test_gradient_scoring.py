@@ -200,10 +200,11 @@ class TestLayerReplayGradientScoring(_LayerReplayFixture):
         self.options["candidates"] = [self.options["candidates"][-1]]
         self.study["hash_logits"] = True
         base = run_layer_replay(self.cfg, self.root / "base")
-        self.study["gradient_scoring"] = dict(max_bytes=20000, probes=4)
+        options = dict(max_bytes=20000, probes=4)
+        self.study["gradient_scoring"] = options
         result = run_layer_replay(self.cfg, self.root / "native")
         self.assertEqual(result["gradient_capture"]["backwards"], 10)
-        self.study["gradient_scoring"]["probes"] = 1
+        options["probes"] = 1
         one = run_layer_replay(self.cfg, self.root / "one")
         for name, row in result["results"].items():
             original = base["results"][name]

@@ -74,10 +74,11 @@ class TestRunnerPreflight(unittest.TestCase):
 
     def test_GPTQCheckpoint_preflight(self):
         adapter = get_adapter("gemma4")
-        load = {"name": "GpTQ", "checkpoint": {"mode": "load", "path": "w0.pt"}}
+        load_path = {"mode": "load", "path": "w0.pt"}
+        load = {"name": "GpTQ", "checkpoint": load_path}
         save = {"name": "gptq", "checkpoint": {"mode": "save", "path": "w0.pt"}}
         ptq = {"name": "PTQ"}
-        for pipeline, required in (
+        for valid_pipeline, required in (
             ([load], False),
             ([save], True),
             ([load, ptq], True),
@@ -85,7 +86,8 @@ class TestRunnerPreflight(unittest.TestCase):
             ([{"name": "gptq"}], True),
         ):
             self.assertEqual(
-                _requires_calibration_inputs(self._config(pipeline), adapter), required
+                _requires_calibration_inputs(self._config(valid_pipeline), adapter),
+                required,
             )
         with patch.object(adapter, "requires_calibration_inputs", return_value=True):
             self.assertTrue(_requires_calibration_inputs(self._config([load]), adapter))
@@ -104,7 +106,7 @@ class TestRunnerPreflight(unittest.TestCase):
             ([dict(save, groupsize=128)], "groupsize"),
             ([dict(load, checkpoint={"mode": "cache", "path": "w0.pt"})], "mode"),
             ([dict(load, checkpoint={"mode": "load", "path": " "})], "path"),
-            ([dict(load, checkpoint=dict(load["checkpoint"], other=True))], "exactly"),
+            ([dict(load, checkpoint=dict(load_path, other=True))], "exactly"),
         ):
             with (
                 self.subTest(pipeline=pipeline),

@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from pathlib import Path
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, cast, Mapping, Sequence
 
 import torch
 import tqdm
@@ -606,14 +606,19 @@ class Gemma4Adapter(ModelAdapter):
             QuantGemma4TextDecoderLayer,
         )
 
+        from tico.quantization.wrapq.wrappers.gemma4.quant_text_mlp import (
+            QuantGemma4TextMLP,
+        )
+        from tico.quantization.wrapq.wrappers.nn.quant_linear import QuantLinear
+
         selected = set(owners.values())
         blocks = {}
         roles = {}
         for layer in model.modules():
             if not isinstance(layer, QuantGemma4TextDecoderLayer):
                 continue
-            block = layer.mlp.wrapped
-            down = block.down_proj.wrapped
+            block = cast(QuantGemma4TextMLP, layer.mlp.wrapped)
+            down = cast(QuantLinear, block.down_proj.wrapped)
             if down not in selected:
                 continue
             attention = layer.self_attn.wrapped

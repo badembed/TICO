@@ -20,6 +20,7 @@ import json
 import re
 from copy import deepcopy
 from pathlib import Path
+from typing import Any
 
 import torch
 import yaml
@@ -42,6 +43,7 @@ from tico.quantization.recipes.debug.layer_replay.evaluation import (
 from tico.quantization.recipes.debug.layer_replay.observers import (
     candidate_stage,
     installed,
+    Replacement,
     replay_linear,
     resolve_sites,
     scoped_configs,
@@ -218,13 +220,13 @@ def _prepare(cfg, before_gptq=None):
 def _weights(model):
     return digest(
         {
-            m.fp_name: observer_record(m.obs_weight)
+            m.fp_name: observer_record(observer)
             for m in model.modules()
             if isinstance(m, QuantModuleBase)
             and m.fp_name
-            and hasattr(m, "obs_weight")
-            and m.obs_weight.frozen_state is not None
-            and m.obs_weight.frozen_state.locked
+            and (observer := getattr(m, "obs_weight", None)) is not None
+            and observer.frozen_state is not None
+            and observer.frozen_state.locked
         }
     )
 
@@ -253,7 +255,7 @@ def prepare_replacements(cfg, report, before_gptq=None):
     )
     cache_cfg = options["cache"]
     size = cache_cfg.get("group_size", len(owners))
-    changes = {name: {} for name in configs}
+    changes: dict[str, dict[str, Replacement]] = {name: {} for name in configs}
     seconds = dict.fromkeys(configs, 0.0)
     paths = list(owners)
     identity["baseline"] = digest(to_plain_data(stage))
@@ -395,7 +397,7 @@ def run_observer_replay(cfg, output: Path):
     validate_config(cfg)
     output.mkdir(exist_ok=True, parents=True)
     start = now()
-    report = {"status": "incomplete", "results": []}
+    report: dict[str, Any] = {"status": "incomplete", "results": []}
     destination = output / "results.json"
     overrides = [
         output / (c["name"] + ".yaml") for c in cfg["observer_replay"]["candidates"]

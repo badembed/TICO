@@ -18,6 +18,7 @@ import gc
 import json
 from contextlib import nullcontext
 from copy import deepcopy
+from typing import Any
 
 import torch
 import yaml
@@ -153,7 +154,7 @@ def _study(cfg, report):
     replay = cfg["observer_replay"]
     validating = opts["mode"] == "validate"
     groups = {}
-    fp = {}
+    fp: dict[str, torch.Tensor] = {}
     native = []
     gradient_options = opts.get("gradient_scoring")
     local_quant = validating or not gradient_options
@@ -242,7 +243,7 @@ def _study(cfg, report):
             else nullcontext()
         )
 
-    distinct = {}
+    distinct: dict[str, str] = {}
     for name, row in rows.items():
         start = now()
         with apply(name):
@@ -341,7 +342,7 @@ def _control(cfg, report, name, cache, groups):
 def run_layer_replay(cfg, output):
     validate_study(cfg)
     output.mkdir(parents=True, exist_ok=False)
-    report = {"status": "incomplete", "results": {}}
+    report: dict[str, Any] = {"status": "incomplete", "results": {}}
     path = output / "study.json"
     path.write_text(json.dumps(report))
     with isolated_rng():
