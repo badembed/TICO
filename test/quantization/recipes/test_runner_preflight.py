@@ -26,7 +26,9 @@ install_optional_dependency_stubs()
 import contextlib
 import io
 import sys
+import tempfile
 import unittest
+from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
@@ -114,6 +116,44 @@ class TestRunnerPreflight(unittest.TestCase):
                 self.assertRaisesRegex(ValueError, message),
             ):
                 QuantizationRunner().run(self._config(pipeline))
+
+    def test_GPTQCheckpoint_output_collisions(self):
+        adapter = get_adapter("gemma4")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            output = root / "quantized_model.pt"
+            output.write_bytes(b"original")
+            link = root / "link.pt"
+            link.symlink_to(output)
+            alias = root / "alias.pt"
+            alias.hardlink_to(output)
+            for mode in ("load", "save"):
+                checkpoint = {"mode": mode, "path": str(root / "w0.pt")}
+                cfg = self._config(
+                    [{"name": "gptq", "checkpoint": checkpoint}, {"name": "ptq"}]
+                )
+                cfg["export"] = dict(
+                    enabled=True, output_dir=folder, artifacts=["ptq_checkpoint"]
+                )
+                self.assertTrue(_requires_calibration_inputs(cfg, adapter))
+                for path in (
+                    root / "nested/../quantized_model.pt",
+                    output,
+                    link,
+                    alias,
+                ):
+                    checkpoint["path"] = str(path)
+                    with (
+                        self.subTest(mode=mode, path=path),
+                        self.assertRaisesRegex(ValueError, "conflicts with output"),
+                    ):
+                        _requires_calibration_inputs(cfg, adapter)
+                cfg["export"]["enabled"] = False
+                self.assertTrue(_requires_calibration_inputs(cfg, adapter))
+                checkpoint["path"] = str(root / "effective_quantize_config.yaml")
+                with self.assertRaisesRegex(ValueError, "conflicts with output"):
+                    _requires_calibration_inputs(cfg, adapter)
+            self.assertEqual(output.read_bytes(), b"original")
 
     def test_invalid_stage_after_calibration_consumer(self):
         for invalid, error, message in (

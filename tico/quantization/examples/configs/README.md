@@ -774,7 +774,8 @@ pipeline:
 The optional `checkpoint` mapping on the enabled `gptq` stage has exactly two
 required fields. Set `mode` to `save` or `load` and `path` to a nonempty file
 path relative to the working directory or an absolute path. Omit the mapping
-for the ordinary pipeline. Use a separate path outside the PTQ output directories.
+for the ordinary pipeline. Use a distinct filename for W0. Preflight
+rejects paths that alias the final PTQ checkpoint or the effective recipe YAML.
 
 For example, keep the mixed W4/W8 policies in the
 [PLE preset](gemma4_quantize_ple8.yaml) and run from the repository root with

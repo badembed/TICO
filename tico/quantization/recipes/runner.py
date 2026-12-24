@@ -345,6 +345,25 @@ def _print_config_summary(cfg: Mapping[str, Any]) -> None:
     print()
 
 
+def _check_checkpoint_outputs(
+    path: Path, export: Mapping[str, Any], adapter: Any
+) -> None:
+    outputs = []
+    # The runner writes the effective configuration even when export is disabled.
+    if output_dir := export.get("output_dir"):
+        outputs.append(Path(output_dir) / "effective_quantize_config.yaml")
+    resolve = getattr(adapter, "ptq_checkpoint_path", None)
+    if callable(resolve):
+        checkpoint = resolve(export)
+        if checkpoint is not None:
+            outputs.append(checkpoint)
+    for output in outputs:
+        if path.resolve() == output.resolve() or (
+            path.exists() and output.exists() and path.samefile(output)
+        ):
+            raise ValueError(f"GPTQ checkpoint {path} conflicts with output {output}")
+
+
 def _requires_calibration_inputs(
     cfg: Mapping[str, Any],
     adapter: Any,
@@ -387,6 +406,9 @@ def _requires_calibration_inputs(
             raise ValueError(
                 "GPTQ checkpoint export requires PTQ. Disable export for standalone GPTQ."
             )
+        _check_checkpoint_outputs(
+            Path(active[0]["checkpoint"]["path"]), cfg.get("export", {}), adapter
+        )
     return needs_calibration
 
 

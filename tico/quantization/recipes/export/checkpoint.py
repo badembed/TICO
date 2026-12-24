@@ -17,9 +17,11 @@ from typing import Any
 
 import torch
 
+DEFAULT_CHECKPOINT_NAME = "quantized_model.pt"
+
 
 def save_checkpoint(
-    model: Any, output_dir: str | Path, name: str = "quantized_model.pt"
+    model: Any, output_dir: str | Path, name: str = DEFAULT_CHECKPOINT_NAME
 ) -> Path:
     output_dir = Path(output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)

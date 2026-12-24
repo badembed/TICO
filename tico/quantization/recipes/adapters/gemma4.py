@@ -54,7 +54,10 @@ from tico.quantization.recipes.evaluation.vlm import (
     run_vqa_evaluation,
     validate_vqav2_recipe_config,
 )
-from tico.quantization.recipes.export.checkpoint import save_checkpoint
+from tico.quantization.recipes.export.checkpoint import (
+    DEFAULT_CHECKPOINT_NAME,
+    save_checkpoint,
+)
 from tico.quantization.recipes.export.circle import resolve_compile_config
 from tico.quantization.recipes.export.gemma4 import export_gemma4_per_layer
 from tico.quantization.recipes.override_policies import (
@@ -976,6 +979,17 @@ class Gemma4Adapter(ModelAdapter):
                 json.dump(results, handle, indent=2, sort_keys=True)
             print(f"Saved cached NLL results to {path.resolve()}")
 
+    @staticmethod
+    def ptq_checkpoint_path(export_cfg: Mapping[str, Any]) -> Path | None:
+        if export_cfg.get("enabled") and {"ptq_checkpoint", "checkpoint"}.intersection(
+            export_cfg.get("artifacts", [])
+        ):
+            return (
+                Path(export_cfg.get("output_dir", "./out/gemma4"))
+                / DEFAULT_CHECKPOINT_NAME
+            )
+        return None
+
     def export(self, ctx: RecipeContext) -> None:
         """Export configured Gemma4 E2B/E4B artifacts."""
         export_cfg = ctx.cfg.get("export", {})
@@ -991,8 +1005,9 @@ class Gemma4Adapter(ModelAdapter):
         export_cfg["finalize_compatibility"] = finalize_compatibility.value
         output_dir = Path(export_cfg.get("output_dir", "./out/gemma4"))
         artifacts = set(export_cfg.get("artifacts", []))
-        if "ptq_checkpoint" in artifacts or "checkpoint" in artifacts:
-            save_checkpoint(ctx.require_model(), output_dir)
+        checkpoint = self.ptq_checkpoint_path(export_cfg)
+        if checkpoint is not None:
+            save_checkpoint(ctx.require_model(), checkpoint.parent)
 
         if "circle_per_layer" in artifacts:
             max_seq_len = resolve_export_max_seq_len(ctx)
