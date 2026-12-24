@@ -907,6 +907,11 @@ of pre-GPTQ floating-point logits for short-window KL. Budget selection tokens
 times vocabulary size times logit element size. Both limits are independent
 of `observer_replay.cache.max_bytes`.
 
+By default, only candidates listed in `observer_replay.verify_full_ptq` and
+their full controls hash logits for exact comparison. Set
+`layer_replay.hash_logits: true` to record digests for every window group,
+including the baseline. This adds host transfers and hashing to the timings.
+
 Use `mode: validate` for exhaustive comparisons. Add candidate names to
 `observer_replay.verify_full_ptq` to repeat full PTQ and check fixed-input MLP
 outputs, grids and window scores. For screening set `mode: cascade` and keep

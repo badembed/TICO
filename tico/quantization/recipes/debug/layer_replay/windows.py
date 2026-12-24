@@ -118,7 +118,9 @@ def token_loss(logits, ids, reference=None, *, prefix=0):
 
 
 @torch.no_grad()
-def evaluate_windows(ctx, group, *, cache=None, blocks=None, fp=None, save_limit=None):
+def evaluate_windows(
+    ctx, group, *, cache=None, blocks=None, fp=None, save_limit=None, hash_logits=False
+):
     start = now()
     per_document = {}
     kl = tokens = used = 0
@@ -138,7 +140,8 @@ def evaluate_windows(ctx, group, *, cache=None, blocks=None, fp=None, save_limit
             fp[key] = logits.detach().to("cpu", copy=True)
         reference = fp[key] if fp and save_limit is None else None
         loss, div = token_loss(logits, ids, reference, prefix=prefix)
-        outputs.append(tensor_record(logits))
+        if hash_logits:
+            outputs.append(tensor_record(fp[key] if save_limit is not None else logits))
         count = ids.numel() - max(1, prefix)
         per_document[key] = loss / count
         kl += div
@@ -148,10 +151,11 @@ def evaluate_windows(ctx, group, *, cache=None, blocks=None, fp=None, save_limit
         mean_nll=sum(per_document.values()) / len(group),
         scored_tokens=tokens,
         documents=per_document,
-        logits=digest(outputs),
         seconds=now() - start,
         forwards=len(group),
     )
+    if hash_logits:
+        result["logits"] = digest(outputs)
     if fp and save_limit is None:
         result["kl"] = kl / tokens
     if save_limit is not None:

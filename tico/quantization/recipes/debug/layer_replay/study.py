@@ -90,6 +90,7 @@ def validate_study(cfg):
         "selection",
         "development",
         "fp_max_bytes",
+        "hash_logits",
         "gradient_scoring",
     }:
         raise ValueError("Unknown layer_replay option")
@@ -99,6 +100,8 @@ def validate_study(cfg):
         and cfg["observer_replay"].get("verify_full_ptq")
     ):
         raise ValueError("Use validate for full controls, or cascade without controls")
+    if not isinstance(opts.get("hash_logits", False), bool):
+        raise ValueError("Expected boolean layer_replay.hash_logits")
     for field in ("selection", "development"):
         spec = opts[field]
         if (
@@ -154,6 +157,8 @@ def _study(cfg, report):
     native = []
     gradient_options = opts.get("gradient_scoring")
     local_quant = validating or not gradient_options
+    hash_logits = opts.get("hash_logits", False)
+    controls = set(replay.get("verify_full_ptq", []))
 
     def prepare_inputs(ctx):
         if gradient_options or "fp_max_bytes" in opts:
@@ -177,7 +182,11 @@ def _study(cfg, report):
             native.extend(batches)
         if "fp_max_bytes" in opts:
             report["fp"] = evaluate_windows(
-                ctx, groups["selection"], fp=fp, save_limit=opts["fp_max_bytes"]
+                ctx,
+                groups["selection"],
+                fp=fp,
+                save_limit=opts["fp_max_bytes"],
+                hash_logits=hash_logits,
             )
 
     ctx, owners, changes, seconds, locked = prepare_replacements(
@@ -213,6 +222,7 @@ def _study(cfg, report):
         cache=cache if local_quant else None,
         blocks=blocks,
         fp=fp,
+        hash_logits=hash_logits,
     )
     report["capture_seconds"] = now() - start if local_quant else 0.0
     report["quant_bytes"] = cache.used
@@ -265,13 +275,18 @@ def _study(cfg, report):
         if name != "baseline":
             with apply(name):
                 rows[name]["selection"] = evaluate_windows(
-                    ctx, groups["selection"], fp=fp
+                    ctx,
+                    groups["selection"],
+                    fp=fp,
+                    hash_logits=hash_logits or name in controls,
                 )
     finalists = sorted(pool, key=lambda k: (rows[k]["selection"]["mean_nll"], k))[:3]
     report.update(shortlist=pool, finalists=finalists)
     for name in rows if validating else finalists:
         with apply(name):
-            rows[name]["development"] = evaluate_windows(ctx, groups["development"])
+            rows[name]["development"] = evaluate_windows(
+                ctx, groups["development"], hash_logits=hash_logits or name in controls
+            )
     if inventory(model) != original or _weights(model) != locked:
         raise RuntimeError("Layer replay changed the frozen model")
     if validating:
@@ -313,7 +328,7 @@ def _control(cfg, report, name, cache, groups):
         raise ValueError(f"Fixed-input MLP mismatch for {name}")
     timing["fixed_input_seconds"] = now() - local
     for phase in ("selection", "development"):
-        actual = evaluate_windows(ctx, groups[phase])
+        actual = evaluate_windows(ctx, groups[phase], hash_logits=True)
         if any(
             actual[k] != row[phase][k] for k in ("logits", "documents", "scored_tokens")
         ):

@@ -198,6 +198,7 @@ class TestGradientScoring(unittest.TestCase):
 class TestLayerReplayGradientScoring(_LayerReplayFixture):
     def test_native_reference_does_not_change_grids_or_outputs(self):
         self.options["candidates"] = [self.options["candidates"][-1]]
+        self.study["hash_logits"] = True
         base = run_layer_replay(self.cfg, self.root / "base")
         self.study["gradient_scoring"] = dict(max_bytes=20000, probes=4)
         result = run_layer_replay(self.cfg, self.root / "native")

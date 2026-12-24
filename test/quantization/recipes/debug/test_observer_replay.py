@@ -30,7 +30,10 @@ import torch
 import yaml
 from tico.quantization import calibrate, convert, prepare
 from tico.quantization.config import affine, PTQConfig
-from tico.quantization.recipes.debug.layer_replay.cache import CalibrationCache, input_id
+from tico.quantization.recipes.debug.layer_replay.cache import (
+    CalibrationCache,
+    input_id,
+)
 from tico.quantization.recipes.debug.layer_replay.evaluation import observer_record
 from tico.quantization.recipes.debug.layer_replay.observers import (
     installed,

@@ -157,6 +157,7 @@ class TestLayerReplayIntegration(_LayerReplayFixture):
         self.cfg["pipeline"][1]["raw_overrides"] = {
             "model.language_model.layers.0.mlp.mul": {"kind": "affine", "dtype": "int8"}
         }
+        self.study["hash_logits"] = True
         self.options["verify_full_ptq"] = ["mx8"]
         path = self.root / "study.yaml"
         path.write_text(yaml.safe_dump(self.cfg))
@@ -222,7 +223,36 @@ class TestLayerReplayIntegration(_LayerReplayFixture):
                 run_layer_replay(self.cfg, self.root / "changed-gradients")
             windows.assert_not_called()
 
+    def test_hash_logits_only_for_requested_controls(self):
+        self.options["candidates"] = [self.options["candidates"][-1]]
+        self.options["verify_full_ptq"] = ["mx8"]
+        result = run_layer_replay(self.cfg, self.root / "controls")
+        rows = result["results"]
+        self.assertNotIn("logits", result["fp"])
+        for phase in ("selection", "development"):
+            self.assertNotIn("logits", rows["baseline"][phase])
+            self.assertEqual(
+                rows["mx8"][phase]["logits"], rows["mx8"]["full_ptq"][phase]["logits"]
+            )
+        self.options["verify_full_ptq"] = []
+        self.study["mode"] = "cascade"
+        with patch(
+            "tico.quantization.recipes.debug.layer_replay.windows.tensor_record",
+            side_effect=AssertionError("unexpected logit transfer"),
+        ):
+            fast = run_layer_replay(self.cfg, self.root / "fast")
+        self.assertEqual(fast["finalists"], result["finalists"])
+        for name in fast["finalists"]:
+            self.assertEqual(
+                fast["results"][name]["development"]["documents"],
+                rows[name]["development"]["documents"],
+            )
+
     def test_preflight_and_limits(self):
+        self.study["hash_logits"] = "false"
+        with self.assertRaisesRegex(ValueError, "hash_logits"):
+            run_layer_replay(self.cfg, self.root / "bad-option")
+        self.study.pop("hash_logits")
         self.cfg["evaluation"]["ppl"]["split"] = "test"
         with self.assertRaisesRegex(ValueError, "validation"):
             run_layer_replay(self.cfg, self.root / "test")
