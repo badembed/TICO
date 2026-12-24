@@ -1,0 +1,103 @@
+# Gemma4 E2B W4A16 with 8-bit vision patch and per-layer PLE weights.
+model:
+  family: gemma4
+  name_or_path: google/gemma-4-e2b-it
+  trust_remote_code: true
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cuda
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: chat_prefix
+  datasets:
+    - dataset: vqav2
+      split: train
+      n_samples: 128
+    - dataset: wikitext2
+      split: train
+      n_samples: 128
+    - dataset: mmlu
+      split: auxiliary_train
+      n_samples: 64
+  seq_len: 2048
+  decode_steps: 8
+
+model_args:
+  vision:
+    validate_static_layout: false
+
+pipeline:
+  - name: gptq
+    enabled: true
+    verbose: true
+    weight_bits: 4
+    percdamp: 0.1
+    mse: mse_for_gptq
+    weight_bits_overrides:
+      patch_embedder.input_proj: 8
+      per_layer_input_gate: 8
+      per_layer_projection: 8
+    move_cache_to_cpu: true
+
+  - name: ptq
+    enabled: true
+    activation: int16
+    weight: int16
+    linear_weight: uint4
+    embedding_weight: uint8
+    lm_head_weight: uint8
+    vision_patch_embed_weight: uint8
+    norm_weight: int16
+    strict_wrap: true
+    reuse_gptq_qparams: true
+    # Match the GPTQ overrides. The shared per_layer_model_projection stays at 4 bits.
+    specs:
+      uint8_weight:
+        kind: affine
+        dtype: uint8
+    override_policies:
+      - name: ple_weights_uint8
+        target:
+          component: text
+          layers: all
+          modules: [per_layer_input_gate, per_layer_projection]
+          observer_role: parameter
+        spec: uint8_weight
+    print_model: true
+    print_overrides: true
+
+# The evaluate CLI enables this section when loading the saved checkpoint.
+evaluation:
+  enabled: false
+  selected_tasks: [mmmu, ppl]
+  n_samples: 1000
+  max_seq_len: null
+  use_cache: true
+  mmmu:
+    enabled: true
+    dataset: MMMU/MMMU_Pro
+    subjects: [vision]
+    n_shots: 0
+    n_samples: 1000
+    prompt_mode: strict_single_letter
+    max_new_tokens: 16
+    temperature: 0.0
+    verbose: true
+  ppl:
+    enabled: true
+    dataset: wikitext2
+    split: test
+    mode: chat-prefix
+    max_seq_len: 2048
+    stride: 512
+
+export:
+  enabled: true
+  # Pass the checkpoint directory with --output-dir.
+  artifacts:
+    - ptq_checkpoint

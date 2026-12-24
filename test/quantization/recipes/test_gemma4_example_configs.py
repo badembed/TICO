@@ -18,6 +18,7 @@ from pathlib import Path
 
 from tico.quantization.recipes.adapters import get_adapter, resolve_adapter
 from tico.quantization.recipes.config import load_recipe_config
+from tico.quantization.recipes.data.dataset_usage import validate_recipe_dataset_usage
 from tico.quantization.recipes.evaluation.selection import (
     validate_adapter_evaluation_config,
 )
@@ -44,6 +45,7 @@ class TestGemma4ExampleConfigs(unittest.TestCase):
         """Every canonical preset should select the registered Gemma4 family."""
         for name in (
             "gemma4_quantize.yaml",
+            "gemma4_quantize_ple8.yaml",
             "gemma4_eval_suite.yaml",
             "gemma4_export.yaml",
             "gemma4_e4b_quantize.yaml",
@@ -67,6 +69,53 @@ class TestGemma4ExampleConfigs(unittest.TestCase):
         )
         self.assertTrue(cfg["export"]["enabled"])
         self.assertIn("ptq_checkpoint", cfg["export"]["artifacts"])
+
+    def test_ple8_weight_grids_match_across_stages(self):
+        """Keep the patch projection and only the two per-layer PLE weights at W8."""
+        cfg = self._load("gemma4_quantize_ple8.yaml")
+        gptq, ptq = cfg["pipeline"]
+        self.assertEqual((gptq["weight_bits"], ptq["linear_weight"]), (4, "uint4"))
+        self.assertEqual((gptq["percdamp"], gptq["mse"]), (0.1, "mse_for_gptq"))
+        self.assertTrue(ptq["reuse_gptq_qparams"])
+        self.assertEqual(ptq["activation"], "int16")
+        self.assertEqual(ptq["vision_patch_embed_weight"], "uint8")
+        (policy,) = ptq["override_policies"]
+        self.assertEqual(
+            ptq["specs"][policy["spec"]], {"kind": "affine", "dtype": "uint8"}
+        )
+        target = policy["target"]
+        self.assertEqual((target["component"], target["layers"]), ("text", "all"))
+        self.assertEqual(target["observer_role"], "parameter")
+        self.assertCountEqual(
+            target["modules"], ["per_layer_input_gate", "per_layer_projection"]
+        )
+        self.assertEqual(
+            gptq["weight_bits_overrides"],
+            dict.fromkeys(["patch_embedder.input_proj", *target["modules"]], 8),
+        )
+
+    def test_ple8_calibration_and_separate_evaluation(self):
+        """The same preset should support checkpoint creation and evaluation."""
+        cfg = self._load("gemma4_quantize_ple8.yaml")
+        self.assertNotIn("output_dir", cfg["export"])
+        self.assertEqual(cfg["export"]["artifacts"], ["ptq_checkpoint"])
+        self.assertFalse(cfg["evaluation"]["enabled"])
+        cfg["evaluation"]["enabled"] = True
+        validate_adapter_evaluation_config(resolve_adapter(cfg), cfg)
+        calibration, evaluation = validate_recipe_dataset_usage(
+            cfg, include_calibration=True, emit_summary=False
+        )
+        self.assertEqual(
+            [(d.requested_id, d.split, d.n_samples) for d in calibration],
+            [
+                ("vqav2", "train", 128),
+                ("wikitext2", "train", 128),
+                ("mmlu", "auxiliary_train", 64),
+            ],
+        )
+        self.assertCountEqual(
+            [d.consumer for d in evaluation], ["evaluation.mmmu", "evaluation.ppl"]
+        )
 
     def test_eval_config_does_not_run_quantization_stages(self):
         """The evaluation preset should only dispatch the Gemma4 judge suite."""
