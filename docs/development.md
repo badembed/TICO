@@ -324,6 +324,8 @@ The GPTQ `test_model` and introspection `TestSmoothQuantPTQDiff` checks use the 
 remote model and dataset as the SmoothQuant example above. Other retained GPTQ/FPIGPTQ
 CPU integration skips describe their calibration/Hessian costs in the test reason.
 Model-directory tests keep their separate [model selection](#model-tests) path.
+For a small CPU check of GPTQ, PTQ and both replay modes, follow the
+[Tiny Gemma 4 replay smoke test](../tico/quantization/recipes/debug/README.md#tiny-gemma-4-replay-smoke-test).
 Local Gemma4 assistant integration requires `GEMMA4_ASSISTANT_PATH` (and
 `GEMMA4_TARGET_PATH` for verification); run
 `python3 -m unittest -v test.quantization.recipes.integration.test_gemma4_assistant_integration`

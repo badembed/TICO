@@ -9,6 +9,40 @@ The purpose of this package is to avoid accumulating one-off debug scripts under
 See the [CLI examples](../../examples/README.md#inspect--debug) for command entry
 points and the [recipe developer guide](../README.md) for package responsibilities.
 
+## Tiny Gemma 4 replay smoke test
+
+Run this optional CPU integration test from the TICO root on macOS or Linux
+in a configured test environment with Accelerate and Transformers vision
+support (Pillow and a Torch-compatible torchvision).
+
+```bash
+./ccex test --include-internal -k TestGemma4ReplaySmoke
+```
+
+The first run fetches the pinned [tiny-random/gemma-4-e](https://huggingface.co/tiny-random/gemma-4-e)
+snapshot (about 42 MB) into the Hugging Face cache. The default suite skips
+the test before any download. For offline runs, use the populated cache or
+point `GEMMA4_REPLAY_PATH` at a local copy of that snapshot.
+
+```bash
+HF_HUB_OFFLINE=1 ./ccex test --include-internal -k TestGemma4ReplaySmoke
+GEMMA4_REPLAY_PATH=./models/gemma-4-e HF_HUB_OFFLINE=1 \
+  ./ccex test --include-internal -k TestGemma4ReplaySmoke
+```
+
+The [test](../../../../test/quantization/recipes/integration/test_gemma4_replay_smoke.py)
+uses the real tokenizer and image processor with synthetic text and a generated
+image. It saves mixed W4/W8 GPTQ weights, reloads W0, captures prefill and
+decode inputs, then restores the disk cache without another baseline pass.
+It checks observer replay with PPL and cached NLL, exact layer replay against
+full PTQ for MinMax, MSE OCTAV and MXINT8, FP KL, gradient scoring and agreement
+between validation and cascade finalists.
+
+W0, the activation cache and reports live in a temporary directory. The model
+has random weights. Dataset names in the log identify the adapters exercised
+by synthetic rows. No benchmark datasets are downloaded and the scores have
+no model-quality interpretation.
+
 ## Observer replay
 
 Prepare the [Gemma4 recipe](../../examples/configs/README.md#gemma4-observer-replay)
