@@ -52,6 +52,7 @@ def parse_args() -> argparse.Namespace:
         choices=[
             "trace",
             "observer-replay",
+            "layer-replay",
             "static-llama-runtime",
             "static-gemma4-runtime",
             "static-gemma4-assistant-runtime",
@@ -93,7 +94,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--output-dir",
         default=None,
-        help="Output directory for wrapper-smoke or observer-replay.",
+        help="Output directory for wrapper-smoke, observer-replay or layer-replay.",
     )
     parser.add_argument(
         "--strict",
@@ -142,7 +143,7 @@ def _build_overrides(args: argparse.Namespace) -> list[str]:
             else "runtime.device"
         )
         overrides.append(f"{device_key}={args.device}")
-    if args.output_dir and args.mode != "observer-replay":
+    if args.output_dir and args.mode not in ("observer-replay", "layer-replay"):
         overrides.append(f"debug.wrapper_smoke.output_dir={args.output_dir}")
     return overrides
 
@@ -246,6 +247,14 @@ def main() -> None:
 
     cfg = _load_cfg(args, require_config=True)
     set_seed(cfg.get("runtime", {}).get("seed", 42))
+
+    if args.mode == "layer-replay":
+        from tico.quantization.recipes.debug.layer_replay.study import run_layer_replay
+
+        if not args.output_dir:
+            raise SystemExit("--output-dir is required for layer-replay")
+        run_layer_replay(cfg, Path(args.output_dir))
+        return
 
     if args.mode == "observer-replay":
         from tico.quantization.recipes.debug.layer_replay.runner import (

@@ -50,6 +50,54 @@ observers after each evaluation and skips recipe export.
   Evaluate the saved checkpoint on reserved test documents using the
   [Gemma4 workflow](../../examples/README.md#gemma4-e2be4b-flow).
 
+## Layer replay
+
+Create a [layer replay recipe](../../examples/configs/README.md#gemma4-layer-replay)
+and choose an output directory that does not exist.
+
+```bash
+python -m tico.quantization.examples.inspector --mode layer-replay \
+  --config layers.yaml --output-dir ./out/layers
+```
+
+Local calibration uses the same CALIB events as observer replay. A separate
+baseline QUANT pass records one input and the actual output of each sampled
+MLP on selection documents. Each block runs independently with that fixed
+input. The `target_off` reference bypasses only `down_proj.act_in` fake
+quantization. The `baseline` reference measures drift from the original
+quantized model. Gate, activation, up, multiply, weight grids and output
+observers stay active. Later layers in a full candidate forward may see
+different inputs. Only fixed-input block calls are compared for local parity.
+
+Read `study.json` after `status` becomes `complete`. Each candidate YAML is a
+complete PTQ stage as in [observer replay](#observer-replay).
+
+- `validate` scores every policy and baseline on both sets. The local cache
+  covers the union of the first two target layers, evenly spaced layers and
+  stratified representatives. Strata use attention type, KV owner or consumer
+  and actual projection input width. Each sampled layer represents its
+  stratum population divided by its sample count.
+- Error statistics sum valid FP64 squared differences and reference energy
+  before division. MSE divides by coordinate count and NMSE divides by energy
+  plus 1e-12, including for a zero reference. Empty masks and non-finite
+  valid values fail. Saturation counts pre-rounding Linear input coordinates
+  outside the representable range, including dynamic MXINT8 block limits.
+- Rank unique execution grids by ascending target-off NMSE, short mean NLL
+  or optional KL(FP || candidate) on matching prefixes. The cascade keeps
+  the local shortlist, orders it by short NLL and leaves other candidates
+  behind it in local order. Correlations use midranks and Kendall tau-b.
+  Undefined correlations are null. Ties at a cutoff use candidate name.
+  A hit includes any tied optimum. Recall uses the overlap with the best
+  three development grids, or all available when fewer than three exist.
+  Regret at K is the best development mean NLL among the first K minus the
+  global minimum. Relative PPL loss is exp(regret) minus one.
+- `cascade` runs stratified local scoring, then short evaluation of the
+  shortlist and long evaluation of at most three finalists. Baseline short
+  scoring is part of capture. Measure this mode separately for timing.
+  Compare the same W0, candidates and document hashes. Report full controls
+  separately. Small synthetic results alone cannot establish transfer to
+  production windows or hardware.
+
 ## Debug workflows
 
 | Task | Guide |

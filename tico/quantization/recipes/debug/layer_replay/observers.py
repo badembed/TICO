@@ -153,10 +153,17 @@ def scoped_configs(ctx, stage, candidate, target, owners):
         obs_name="act_in", context="observer_replay", mark_replace=True
     )
     result = {}
+    # Creating a child normalizes its entire override subtree. Share common
+    # read-only ancestors across targets in the same candidate.
+    scopes = {(): config}
     for path, owner in owners.items():
-        scoped = config
+        prefix = ()
         for key in path.split(".")[:-1]:
-            scoped = scoped.child(key)
+            child = (*prefix, key)
+            if child not in scopes:
+                scopes[child] = scopes[prefix].child(key)
+            prefix = child
+        scoped = scopes[prefix]
         if scoped.get_kwargs("act_in") != expected:
             raise ValueError(f"Conflicting higher-priority override at {path}")
         for key in ("weight", "act_out"):

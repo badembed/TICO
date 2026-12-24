@@ -581,6 +581,37 @@ class Gemma4Adapter(ModelAdapter):
             for batch in iterator:
                 model(**move_to_device(dict(batch), ctx.device))
 
+    @staticmethod
+    def replay_mlp_blocks(model, owners):
+        """Bind selected Linear owners to physical MLP, attention and KV roles."""
+        from tico.quantization.wrapq.wrappers.gemma4.quant_text_decoder_layer import (
+            QuantGemma4TextDecoderLayer,
+        )
+
+        selected = set(owners.values())
+        blocks = {}
+        roles = {}
+        for layer in model.modules():
+            if not isinstance(layer, QuantGemma4TextDecoderLayer):
+                continue
+            block = layer.mlp.wrapped
+            down = block.down_proj.wrapped
+            if down not in selected:
+                continue
+            attention = layer.self_attn.wrapped
+            key = layer.layer_idx
+            if key in blocks or attention.layer_idx != key:
+                raise ValueError(f"Ambiguous Gemma4 layer {key}")
+            blocks[key] = block
+            roles[key] = (
+                attention.layer_type,
+                "consumer" if attention.is_kv_shared_layer else "owner",
+                down.module.in_features,
+            )
+        if {b.down_proj.wrapped for b in blocks.values()} != selected:
+            raise ValueError("Incomplete Gemma4 MLP coverage")
+        return blocks, roles
+
     def replay_decode_steps(
         self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]
     ) -> int:

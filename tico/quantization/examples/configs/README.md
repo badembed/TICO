@@ -866,6 +866,52 @@ For a persistent cache replace the cache mapping with
 Use a new directory, then set `mode: load` to reuse it. See the
 [replay workflow](../../recipes/debug/README.md#observer-replay) for costs and outputs.
 
+### Gemma4 layer replay
+
+Start with [observer replay](#gemma4-observer-replay). Keep the candidate list,
+explicit target and CALIB cache. Remove `observer_replay.max_windows`, replace
+`evaluation` and add `layer_replay` as follows.
+
+```yaml
+evaluation:
+  enabled: true
+  selected_tasks: [ppl]
+  max_seq_len: 2048
+  ppl: {dataset: wikitext2, split: validation, mode: raw}
+
+layer_replay:
+  mode: validate
+  selection: {count: 16, length: 512}
+  development: {count: 8, length: 2048}
+  seed: 17
+  representatives: 6
+  shortlist: 6
+  max_bytes: 4294967296
+```
+
+This mode scores separate causal windows from raw WikiText-2 validation
+articles. Omit PPL stride and per-task length. Each window uses the first
+`length` tokens of a different qualifying document. Long windows are reserved
+first. A shortfall fails the run. For two independent repeats set `folds: 2`,
+use `fold: 0` then `fold: 1` and change `seed`. Defaults use one fold and index
+zero. Keep the test split reserved for final evaluation. Select the calibration
+budget separately in the recipe. A starting point for a text study is 32
+training windows of 512 tokens when compatible with the saved W0 contract.
+
+`max_bytes` here limits the combined MLP input and two reference output
+payloads in RAM. Optional `fp_max_bytes` enables a separate bounded CPU copy
+of pre-GPTQ floating-point logits for short-window KL. Budget selection tokens
+times vocabulary size times logit element size. Both limits are independent
+of `observer_replay.cache.max_bytes`.
+
+Use `mode: validate` for exhaustive comparisons. Add candidate names to
+`observer_replay.verify_full_ptq` to repeat full PTQ and check fixed-input MLP
+outputs, grids and window scores. For screening set `mode: cascade` and keep
+that list empty. `shortlist` must be at least three. Set `representatives`
+large enough to cover all observed strata. To evaluate a global policy list
+every intended layer in `observer_replay.target.layers`. Sampling affects
+only the [local scoring step](../../recipes/debug/README.md#layer-replay).
+
 ### GPTQ SMSE sensitivity
 
 When GPTQ uses sensitivity-aware MSE, set `pipeline.<index>.mse: smse` and

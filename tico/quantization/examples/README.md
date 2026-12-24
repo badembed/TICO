@@ -84,7 +84,7 @@ Summary:
 | `inspector.py` | Mode-dependent | Mode-dependent | Debug only | Debug only |
 
 `quantize.py`, `evaluate.py`, `export.py`, `compare_side_by_side.py` and the
-`trace` and `observer-replay` inspector modes load the optional top-level
+`trace`, `observer-replay` and `layer-replay` inspector modes load the optional top-level
 `extensions` list before resolving the adapter. They honor `model.adapter` for selecting a registered
 adapter variant. Other inspector smoke/static-runtime modes do not load
 extensions or resolve a recipe adapter. See the
@@ -646,6 +646,8 @@ regression checks, not for leaderboard-compatible LLaVA-Bench reporting.
 
 Use [observer replay](../recipes/debug/README.md#observer-replay) to compare
 Gemma4 activation observers with a saved GPTQ checkpoint and full-model scoring.
+[Layer replay](../recipes/debug/README.md#layer-replay) screens candidates by
+MLP output error and measures the resulting loss in development quality.
 
 Use `inspector.py` for PTQ trace comparisons, static runtime checks, and synthetic
 wrapper checks. The [debug developer guide](../recipes/debug/README.md) owns trace

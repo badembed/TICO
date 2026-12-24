@@ -181,10 +181,14 @@ def validate_config(cfg):
         raise ValueError("Invalid verify_full_ptq candidate list")
 
 
-def _prepare(cfg):
+def _prepare(cfg, before_gptq=None):
     start = now()
     ctx = QuantizationRunner().prepare_context(deepcopy(cfg))
     load = now()
+    if before_gptq is not None:
+        with isolated_rng():
+            before_gptq(ctx)
+    restore_start = now()
     gptq, ptq = _stages(ctx.cfg)
     GPTQStage().run(ctx, gptq)
     restored = now()
@@ -215,7 +219,7 @@ def _prepare(cfg):
         identity,
         dict(
             model_and_inputs_seconds=load - start,
-            w0_seconds=restored - load,
+            w0_seconds=restored - restore_start,
             prepare_seconds=now() - restored,
         ),
     )
@@ -235,17 +239,18 @@ def _weights(model):
     )
 
 
-def _baseline(cfg, report):
+def prepare_replacements(cfg, report, before_gptq=None):
     options = cfg["observer_replay"]
-    ctx, model, owners, identity, timing = _prepare(cfg)
+    ctx, model, owners, identity, timing = _prepare(cfg, before_gptq)
     if not ctx.calibration_inputs:
         raise ValueError("Empty calibration inputs")
     stage = _stages(ctx.cfg)[1]
     candidates = options["candidates"]
-    configs = {
-        c["name"]: scoped_configs(ctx, stage, c, options["target"], owners)
-        for c in candidates
-    }
+    configs = {}
+    for c in candidates:
+        start = now()
+        configs[c["name"]] = scoped_configs(ctx, stage, c, options["target"], owners)
+        report.setdefault("policy_seconds", {})[c["name"]] = now() - start
     report.update(
         identity=identity,
         **timing,
@@ -312,8 +317,16 @@ def _baseline(cfg, report):
         for name, m in model.named_modules()
         if isinstance(m, QuantModuleBase) and m.get_extra_state()["capabilities"]
     }
+    return ctx, owners, changes, seconds, locked
+
+
+def _baseline(cfg, report):
+    ctx, owners, changes, seconds, weights = prepare_replacements(cfg, report)
+    model = ctx.require_model()
+    options = cfg["observer_replay"]
+    stage = _stages(ctx.cfg)[1]
+    candidates = options["candidates"]
     baseline = inventory(model)
-    weights = locked
     base, _ = evaluate(ctx, owners)
     if baseline != inventory(model):
         raise RuntimeError("Evaluation mutated baseline")
