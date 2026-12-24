@@ -968,7 +968,53 @@ def _collect_evaluation_usages(cfg: Mapping[str, Any]) -> list[DatasetUsage]:
                 )
             )
 
+    cached = _mapping_target_config(evaluation, selected, "cached_nll")
+    if cached is not None:
+        usages.append(
+            resolve_dataset_usage(
+                dataset=str(cached.get("dataset", "wikitext2")),
+                role=EVALUATION_ROLE,
+                split=cached.get("split", "test"),
+                consumer="evaluation.cached_nll",
+            )
+        )
     return usages
+
+
+def _checkpoint_usages(calibration: Mapping[str, Any]) -> list[DatasetUsage]:
+    """Reapply today's policies to the sources actually used to fit W0."""
+    sources = calibration.get("resolved_sources")
+    if sources is None:
+        # Direct stage saves can predate runner resolution. A single dataset
+        # stores its split at the top level rather than inside datasets[0].
+        datasets = calibration["datasets"]
+        if calibration.get("split") is not None:
+            datasets = [dict(entry, split=calibration["split"]) for entry in datasets]
+        sources = [
+            usage.to_config()
+            for usage in _collect_calibration_usages(
+                {"calibration": {"datasets": datasets}}
+            )
+        ]
+    if not isinstance(sources, list) or not sources:
+        raise DatasetUsageError("Missing GPTQ checkpoint calibration sources")
+    result = []
+    for source in sources:
+        if not isinstance(source, Mapping) or source.get("role") != CALIBRATION_ROLE:
+            raise DatasetUsageError("Invalid GPTQ checkpoint calibration source")
+        usage = resolve_dataset_usage(
+            dataset=source["requested_id"],
+            config=source.get("config"),
+            split=source["split"],
+            consumer=f"gptq_checkpoint.{source['consumer']}",
+            role=CALIBRATION_ROLE,
+            n_samples=source.get("n_samples"),
+            targets_included=source.get("targets_included", False),
+        )
+        if usage.canonical_id != source["canonical_id"]:
+            raise DatasetUsageError("GPTQ checkpoint dataset identity changed")
+        result.append(usage)
+    return result
 
 
 def _store_provenance(
@@ -1023,15 +1069,27 @@ def validate_recipe_dataset_usage(
     *,
     include_calibration: bool,
     emit_summary: bool = True,
+    gptq_calibration: Mapping[str, Any] | None = None,
 ) -> tuple[list[DatasetUsage], list[DatasetUsage]]:
     """Validate recipe data roles and overlap before loading models or datasets."""
-    calibration_usages = _collect_calibration_usages(cfg) if include_calibration else []
+    current = _collect_calibration_usages(cfg) if include_calibration else []
+    prior = _checkpoint_usages(gptq_calibration) if gptq_calibration is not None else []
+    calibration_usages = prior + current
     evaluation_usages = _collect_evaluation_usages(cfg)
 
     target_violations: list[str] = []
     evaluation_violations: list[str] = []
     unregistered_violations: list[str] = []
     transductive_violations: list[str] = []
+    if gptq_calibration:
+        if gptq_calibration.get("transductive"):
+            transductive_violations.append(
+                "GPTQ checkpoint was calibrated transductively"
+            )
+        if gptq_calibration.get("unverified"):
+            unregistered_violations.append(
+                "GPTQ checkpoint used unverified calibration data"
+            )
     for usage in calibration_usages:
         for risk in _target_inclusion_risks(usage):
             target_violations.append(f"{usage.consumer}: {risk}")
@@ -1093,9 +1151,13 @@ def validate_recipe_dataset_usage(
             )
         )
 
+    if gptq_calibration is not None:
+        cfg["gptq_calibration"] = dict(
+            gptq_calibration, resolved_sources=[usage.to_config() for usage in prior]
+        )
     _store_provenance(
         cfg,
-        calibration_usages,
+        current,
         evaluation_usages,
         transductive=transductive,
         unverified=unverified,

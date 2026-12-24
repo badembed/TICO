@@ -225,8 +225,8 @@ def save_gptq_checkpoint(
     _record(ctx, path, "saved", data)
 
 
-def load_gptq_checkpoint(ctx: RecipeContext, path: Path) -> None:
-    """Verify the whole artifact before updating any parameter in the fresh model."""
+def _read_checkpoint(path: Path) -> dict[str, Any]:
+    """Map tensor storage lazily so preflight can inspect just the metadata."""
     data = torch.load(path, map_location="cpu", weights_only=True, mmap=True)
     if (
         not isinstance(data, dict)
@@ -261,6 +261,23 @@ def load_gptq_checkpoint(ctx: RecipeContext, path: Path) -> None:
         or not isinstance(calibration.get("seed"), int)
     ):
         raise ValueError("Invalid GPTQ configuration or calibration provenance")
+    return data
+
+
+def checkpoint_provenance(path: Path) -> dict[str, Any]:
+    data = _read_checkpoint(path)
+    return {"id": data["id"], "calibration": data["calibration"]}
+
+
+def load_gptq_checkpoint(ctx: RecipeContext, path: Path) -> None:
+    """Verify the whole artifact before updating any parameter in the fresh model."""
+    data = _read_checkpoint(path)
+    preflight = ctx.artifacts.get("gptq_preflight")
+    if preflight and (
+        preflight["id"] != data["id"] or preflight["calibration"] != data["calibration"]
+    ):
+        raise ValueError("GPTQ checkpoint changed after dataset preflight")
+    params = data["gptq"]
     if data["identity"] != _identity(ctx):
         raise ValueError(
             "GPTQ checkpoint model, architecture, dtype or preprocessing mismatch"

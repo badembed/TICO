@@ -27,7 +27,10 @@ import unittest
 from unittest.mock import patch
 
 from tico.quantization.recipes.context import RecipeContext
-from tico.quantization.recipes.data.dataset_usage import DatasetUsageError
+from tico.quantization.recipes.data.dataset_usage import (
+    DatasetUsageError,
+    validate_recipe_dataset_usage,
+)
 from tico.quantization.recipes.runner import QuantizationRunner
 
 
@@ -110,6 +113,13 @@ class TestRunnerDatasetUsage(unittest.TestCase):
                 "tico.quantization.recipes.runner.resolve_adapter", return_value=adapter
             ),
             patch.object(adapter, "gptq_checkpoint_contract", create=True),
+            patch(
+                "tico.quantization.recipes.runner.checkpoint_provenance",
+                return_value={
+                    "id": "test",
+                    "calibration": {"datasets": [{"dataset": "wikitext2"}]},
+                },
+            ),
             patch.object(GPTQStage, "run", side_effect=lambda ctx, stage: ctx),
             patch.object(PTQStage, "run", side_effect=lambda ctx, stage: ctx),
         ):
@@ -122,6 +132,70 @@ class TestRunnerDatasetUsage(unittest.TestCase):
             cfg["calibration"]["datasets"][0]["split"] = "train"
             QuantizationRunner().run(cfg)
             self.assertEqual((adapter.load_calls, adapter.build_calls), (2, 1))
+
+    def test_GPTQCheckpoint_rechecks_prior_sources_before_model_load(self):
+        adapter = _FakeAdapter()
+        cfg = self._base_config()
+        cfg["pipeline"] = [
+            {"name": "gptq", "checkpoint": {"mode": "load", "path": "w0.pt"}},
+            {"name": "ptq"},
+        ]
+        cfg["calibration"]["datasets"][0]["split"] = "train"
+        cfg["evaluation"] = dict(enabled=True, selected_tasks=["cached_nll"])
+        original = {
+            "calibration": dict(
+                dataset="wikitext2", split="test", allow_benchmark_overlap=True
+            )
+        }
+        with self.assertWarnsRegex(RuntimeWarning, "TRANSDUCTIVE"):
+            validate_recipe_dataset_usage(
+                original, include_calibration=True, emit_summary=False
+            )
+        with (
+            patch(
+                "tico.quantization.recipes.runner.resolve_adapter", return_value=adapter
+            ),
+            patch.object(adapter, "gptq_checkpoint_contract", create=True),
+            patch(
+                "tico.quantization.recipes.runner.checkpoint_provenance",
+                return_value={"id": "test", "calibration": original["calibration"]},
+            ),
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            with self.assertRaisesRegex(DatasetUsageError, "evaluation.cached_nll"):
+                QuantizationRunner().prepare_context(cfg)
+            self.assertEqual((adapter.load_calls, adapter.build_calls), (0, 0))
+            cfg["calibration"]["allow_benchmark_overlap"] = True
+            with self.assertWarnsRegex(RuntimeWarning, "TRANSDUCTIVE"):
+                QuantizationRunner().prepare_context(cfg)
+        self.assertTrue(cfg["calibration"]["transductive"])
+        self.assertEqual(cfg["calibration"]["resolved_sources"][0]["split"], "train")
+        self.assertEqual(
+            cfg["gptq_calibration"]["resolved_sources"][0]["split"], "test"
+        )
+
+    def test_GPTQCheckpoint_direct_save_split_and_unknown_source(self):
+        cfg = self._base_config()
+        prior = {"datasets": [{"dataset": "wikitext2"}], "split": "test"}
+        with self.assertRaisesRegex(DatasetUsageError, "gptq_checkpoint"):
+            validate_recipe_dataset_usage(
+                cfg, include_calibration=False, gptq_calibration=prior
+            )
+        prior = {"datasets": [{"dataset": "unknown-local", "split": "train"}]}
+        with self.assertRaisesRegex(DatasetUsageError, "unregistered|no registered"):
+            validate_recipe_dataset_usage(
+                cfg, include_calibration=False, gptq_calibration=prior
+            )
+        cfg["calibration"]["allow_unregistered_dataset"] = True
+        with self.assertWarnsRegex(RuntimeWarning, "UNREGISTERED"):
+            validate_recipe_dataset_usage(
+                cfg,
+                include_calibration=False,
+                gptq_calibration=prior,
+                emit_summary=False,
+            )
+        self.assertTrue(cfg["calibration"]["unverified"])
+        self.assertEqual(cfg["calibration"]["resolved_sources"], [])
 
     def test_evaluation_only_run_skips_calibration_loading(self):
         adapter = _FakeAdapter()

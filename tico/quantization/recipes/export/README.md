@@ -169,7 +169,12 @@ declared owner and folding adjustment before locking any grid.
 
 `ctx.artifacts["gptq_checkpoint"]` reports the path, status, content ID,
 expected names, algorithm settings and original `gptq_calibration`. The
-current recipe's `calibration` section records the new data sources.
+runner checks W0 sources against current evaluation tasks (including cached
+NLL) before loading the model. Any overlap or unknown source requires the
+corresponding opt-in in the current recipe. The effective YAML separates
+`gptq_calibration.resolved_sources` from the new `calibration.resolved_sources`.
+The `calibration.transductive` and `calibration.unverified` flags cover both
+stages. Load-only runs perform the same checks without rebuilding GPTQ inputs.
 
 ## Artifact naming
 

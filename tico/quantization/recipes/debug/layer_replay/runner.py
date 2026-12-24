@@ -26,7 +26,6 @@ import yaml
 
 from tico.quantization import convert
 from tico.quantization.recipes.config import to_plain_data
-from tico.quantization.recipes.data.dataset_usage import validate_recipe_dataset_usage
 from tico.quantization.recipes.debug.layer_replay.cache import (
     CalibrationCache,
     digest,
@@ -76,15 +75,6 @@ def validate_config(cfg):
     tasks = get_selected_evaluation_targets(evaluation)
     if not evaluation.get("enabled") or not tasks or set(tasks) - {"ppl", "cached_nll"}:
         raise ValueError("Enable evaluation.selected_tasks with ppl and/or cached_nll")
-    if "cached_nll" in tasks:
-        # The shared dataset preflight knows the text source as evaluation.ppl.
-        cached = deepcopy(cfg)
-        cached["evaluation"].update(
-            selected_tasks=["ppl"], ppl=evaluation.get("cached_nll", {})
-        )
-        validate_recipe_dataset_usage(
-            cached, include_calibration=True, emit_summary=False
-        )
     options = cfg["observer_replay"]
     if set(options) - {
         "target",
@@ -255,7 +245,11 @@ def prepare_replacements(cfg, report, before_gptq=None):
         identity=identity,
         **timing,
         groups=[],
-        gptq_calibration=ctx.artifacts["gptq_checkpoint"]["gptq_calibration"],
+        gptq_calibration=ctx.cfg["gptq_calibration"],
+        calibration={
+            key: ctx.cfg["calibration"][key]
+            for key in ("resolved_sources", "transductive", "unverified")
+        },
     )
     cache_cfg = options["cache"]
     size = cache_cfg.get("group_size", len(owners))

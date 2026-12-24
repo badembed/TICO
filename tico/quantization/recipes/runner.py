@@ -23,6 +23,7 @@ from tico.quantization.recipes.data.dataset_usage import validate_recipe_dataset
 from tico.quantization.recipes.evaluation.selection import (
     validate_adapter_evaluation_config,
 )
+from tico.quantization.recipes.export.gptq_checkpoint import checkpoint_provenance
 from tico.quantization.recipes.extensions import load_recipe_extensions
 from tico.quantization.recipes.stages import get_stage
 from tico.quantization.recipes.utils import set_seed
@@ -432,14 +433,23 @@ class QuantizationRunner:
         adapter = resolve_adapter(cfg)
         validate_adapter_evaluation_config(adapter, cfg)
         needs_calibration = _requires_calibration_inputs(cfg, adapter)
+        prior = None
+        for stage in cfg.get("pipeline", []):
+            if stage.get("enabled", True) and stage_name_matches(stage["name"], "gptq"):
+                checkpoint = stage.get("checkpoint", {})
+                if checkpoint.get("mode") == "load":
+                    prior = checkpoint_provenance(Path(checkpoint["path"]))
         validate_recipe_dataset_usage(
             cfg,
             include_calibration=needs_calibration,
+            gptq_calibration=prior["calibration"] if prior else None,
         )
         ctx = RecipeContext(cfg=cfg, adapter=adapter)
 
         print("=== Loading model ===")
         ctx = adapter.load_model(ctx)
+        if prior:
+            ctx.artifacts["gptq_preflight"] = prior
 
         if needs_calibration:
             print("=== Building calibration inputs ===")

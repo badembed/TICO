@@ -141,6 +141,12 @@ class TestGPTQCheckpointIO(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "mmap|zip"):
             load_gptq_checkpoint(self.ctx, self.path)
 
+    def test_checkpoint_replaced_after_preflight(self):
+        self.ctx.artifacts["gptq_preflight"] = {"id": "another checkpoint"}
+        with self.assertRaisesRegex(ValueError, "changed after dataset preflight"):
+            load_gptq_checkpoint(self.ctx, self.path)
+        self.assertFalse(hasattr(self.ctx.model, "quantizers"))
+
     def test_incompatible_model_or_ple(self):
         for change in ({"fusion": False}, {"model": {"name_or_path": "other"}}):
             with (
