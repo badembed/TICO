@@ -1,5 +1,8 @@
 # Gemma 4 replay experiments
 
+For the experiment plan, a worked example and rules for choosing a policy,
+see [How to choose a Gemma 4 activation policy](gemma4_replay_search.md).
+
 Use this experiment to answer two questions.
 
 1. Which activation policy gives the lowest loss with the same GPTQ weights?
