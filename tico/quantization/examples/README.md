@@ -122,6 +122,10 @@ Use this three-step loop for the common LLaMA post-quantization benchmark flow.
 
 ### Gemma4 E2B/E4B flow
 
+To compare activation policies with one GPTQ checkpoint, follow the
+[Gemma 4 replay experiment](configs/gemma4_replay.md). It includes E2B and E4B
+presets, commands, and a final check on held-out text.
+
 Dense Gemma4 E2B/E4B use the same `family: gemma4` adapter, wrappers, and
 config-driven three-step interface. The export presets write static per-stage
 Circle files for the vision and text runtime. The commands below retain the

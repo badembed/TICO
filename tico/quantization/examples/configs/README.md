@@ -807,6 +807,9 @@ contract. See the [format and compatibility checks](../../recipes/export/README.
 
 ### Gemma4 observer replay
 
+For ready-to-run presets, follow the [E2B and E4B replay guide](gemma4_replay.md).
+The example below shows how to adapt an existing recipe.
+
 Copy the [PLE preset](gemma4_quantize_ple8.yaml) to `replay.yaml`. Replace its
 first pipeline entry with `{name: gptq, checkpoint: {mode: load, path: ./out/gemma4/w0.pt}}`
 after [saving W0](#gemma4-gptq-checkpoint). Keep the PTQ stage with locked
@@ -868,6 +871,9 @@ Use a new directory, then set `mode: load` to reuse it. See the
 [replay workflow](../../recipes/debug/README.md#observer-replay) for costs and outputs.
 
 ### Gemma4 layer replay
+
+The [replay guide](gemma4_replay.md) shows how to reuse a disk cache, check
+the ranking, and apply a selected policy in a full PTQ run.
 
 Start with [observer replay](#gemma4-observer-replay). Keep the candidate list,
 explicit target and CALIB cache. Remove `observer_replay.max_windows`, replace

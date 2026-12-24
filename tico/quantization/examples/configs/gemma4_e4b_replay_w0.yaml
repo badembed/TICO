@@ -1,0 +1,45 @@
+# Gemma 4 E4B. Save GPTQ weights and their quantization grids before PTQ.
+# See gemma4_replay.md for the run order and commands.
+model:
+  family: gemma4
+  name_or_path: google/gemma-4-E4B-it
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cuda
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: chat_prefix
+  datasets:
+    - dataset: vqav2
+      split: train
+      n_samples: 2
+    - dataset: wikitext2
+      split: train
+      n_samples: 6
+  seq_len: 2048
+  decode_steps: 8
+
+model_args:
+  vision:
+    validate_static_layout: false
+
+pipeline:
+  - name: gptq
+    enabled: true
+    weight_bits: 4
+    move_cache_to_cpu: true
+    checkpoint:
+      mode: save
+      path: ./out/replay-e4b/w0.pt
+
+evaluation:
+  enabled: false
+
+export:
+  enabled: false

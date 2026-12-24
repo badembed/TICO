@@ -1,0 +1,66 @@
+# Gemma 4 E4B. Run full PTQ and test the baseline or the selected pipeline.1 override.
+# See gemma4_replay.md for the run order and commands.
+model:
+  family: gemma4
+  name_or_path: google/gemma-4-E4B-it
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cuda
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: chat_prefix
+  datasets:
+    - dataset: vqav2
+      split: train
+      n_samples: 2
+    - dataset: wikitext2
+      split: train
+      n_samples: 6
+  seq_len: 2048
+  decode_steps: 8
+
+model_args:
+  vision:
+    validate_static_layout: false
+
+pipeline:
+  - name: gptq
+    checkpoint:
+      mode: load
+      path: ./out/replay-e4b/w0.pt
+
+  - name: ptq
+    enabled: true
+    activation: int16
+    weight: int16
+    linear_weight: uint4
+    embedding_weight: uint8
+    lm_head_weight: uint8
+    vision_patch_embed_weight: uint4
+    norm_weight: int16
+    strict_wrap: true
+    print_model: false
+    print_overrides: false
+    reuse_gptq_qparams: true
+
+evaluation:
+  enabled: true
+  selected_tasks: [ppl]
+  max_seq_len: 2048
+  ppl:
+    dataset: wikitext2
+    split: test
+    mode: chat-prefix
+    stride: 512
+    max_seq_len: 2048
+
+export:
+  enabled: true
+  artifacts: [ptq_checkpoint]
+  output_dir: ./out/replay-e4b/final-baseline

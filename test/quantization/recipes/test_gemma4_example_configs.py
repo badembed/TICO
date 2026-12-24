@@ -19,6 +19,8 @@ from pathlib import Path
 from tico.quantization.recipes.adapters import get_adapter, resolve_adapter
 from tico.quantization.recipes.config import load_recipe_config
 from tico.quantization.recipes.data.dataset_usage import validate_recipe_dataset_usage
+from tico.quantization.recipes.debug.layer_replay.runner import validate_config
+from tico.quantization.recipes.debug.layer_replay.study import validate_study
 from tico.quantization.recipes.evaluation.selection import (
     validate_adapter_evaluation_config,
 )
@@ -56,6 +58,43 @@ class TestGemma4ExampleConfigs(unittest.TestCase):
                 cfg = self._load(name)
                 self.assertEqual(cfg["model"]["family"], "gemma4")
                 self.assertEqual(cfg["runtime"]["seed"], 42)
+
+    def test_replay_presets_share_weights_cache_and_validation_protocol(self):
+        """Check the handoff between the four commands without loading a model."""
+        for variant in ("e2b", "e4b"):
+            with self.subTest(variant=variant):
+                w0, observer, layer, final = (
+                    self._load(f"gemma4_{variant}_replay_{step}.yaml")
+                    for step in ("w0", "observer", "layer", "final")
+                )
+                validate_config(observer)
+                validate_study(layer)
+                root = Path("out") / f"replay-{variant}"
+                checkpoint = w0["pipeline"][0]["checkpoint"]
+                self.assertEqual(checkpoint["mode"], "save")
+                self.assertEqual(Path(checkpoint["path"]), root / "w0.pt")
+                for cfg in (observer, layer, final):
+                    for key in ("model", "model_args", "runtime", "calibration"):
+                        self.assertEqual(cfg[key], w0[key])
+                    self.assertEqual(cfg["pipeline"], observer["pipeline"])
+                    self.assertEqual(
+                        cfg["pipeline"][0]["checkpoint"],
+                        dict(checkpoint, mode="load"),
+                    )
+
+                capture = observer["observer_replay"]
+                replay = layer["observer_replay"]
+                self.assertEqual(capture["cache"]["mode"], "save")
+                self.assertEqual(Path(capture["cache"]["path"]), root / "calib")
+                self.assertEqual(replay["cache"], dict(capture["cache"], mode="load"))
+                for key in ("target", "candidates"):
+                    self.assertEqual(capture[key], replay[key])
+                for task in ("ppl", "cached_nll"):
+                    self.assertEqual(
+                        observer["evaluation"][task]["split"], "validation"
+                    )
+                self.assertEqual(final["evaluation"]["ppl"]["split"], "test")
+                self.assertEqual(final["export"]["artifacts"], ["ptq_checkpoint"])
 
     def test_quantize_config_runs_ptq_and_saves_a_checkpoint(self):
         """The quantize preset should use mixed calibration and export PTQ state."""
