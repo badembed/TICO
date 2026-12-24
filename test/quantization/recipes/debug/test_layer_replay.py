@@ -201,6 +201,27 @@ class TestLayerReplayIntegration(_LayerReplayFixture):
                     row["development"]["logits"], rows[name]["development"]["logits"]
                 )
 
+    def test_changed_native_weights_rejected_before_capture(self):
+        load = self.load.side_effect
+
+        def replace_weights(context):
+            ctx = load(context)
+            with torch.no_grad():
+                ctx.model.model.language_model.layers[0].mlp.down_proj.weight.neg_()
+            return ctx
+
+        self.load.side_effect = replace_weights
+        with patch(
+            "tico.quantization.recipes.debug.layer_replay.study.windows"
+        ) as windows:
+            with self.assertRaisesRegex(ValueError, "Native FP weights mismatch"):
+                run_layer_replay(self.cfg, self.root / "changed-kl")
+            self.study.pop("fp_max_bytes")
+            self.study["gradient_scoring"] = dict(max_bytes=20000)
+            with self.assertRaisesRegex(ValueError, "Native FP weights mismatch"):
+                run_layer_replay(self.cfg, self.root / "changed-gradients")
+            windows.assert_not_called()
+
     def test_preflight_and_limits(self):
         self.cfg["evaluation"]["ppl"]["split"] = "test"
         with self.assertRaisesRegex(ValueError, "validation"):

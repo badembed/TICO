@@ -34,6 +34,7 @@ from tico.quantization.recipes.data.dataset_config import (
 from tico.quantization.recipes.export.gptq_checkpoint import (
     load_gptq_checkpoint,
     save_gptq_checkpoint,
+    source_digest,
 )
 from tico.quantization.recipes.stages.base import Stage
 from tico.quantization.recipes.utils import filter_dataclass_kwargs, stage_payload
@@ -350,6 +351,7 @@ class GPTQStage(Stage):
         if checkpoint and checkpoint[0] == "load":
             load_gptq_checkpoint(ctx, checkpoint[1])
             return ctx
+        native_digest = source_digest(ctx.require_model()) if checkpoint else None
         payload = stage_payload(stage_cfg)
         payload.pop("checkpoint", None)
 
@@ -432,5 +434,7 @@ class GPTQStage(Stage):
             for key in ("resolved_sources", "transductive", "unverified"):
                 if key in calibration:
                     provenance[key] = calibration[key]
-            save_gptq_checkpoint(ctx, checkpoint[1], gptq_config, provenance)
+            save_gptq_checkpoint(
+                ctx, checkpoint[1], gptq_config, provenance, native_digest=native_digest
+            )
         return ctx

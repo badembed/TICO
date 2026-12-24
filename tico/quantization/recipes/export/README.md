@@ -157,6 +157,12 @@ output axis 0. Grouped GPTQ lacks a complete group map and is rejected.
 The file includes GPTQ settings and source data provenance without raw inputs,
 sensitivity tensors, HF credentials or the model object.
 
+The GPTQ stage also fingerprints the native state before quantization. This
+adds one bounded-memory scan when saving. Native KL and gradient scoring
+check this digest before using the FP model. Older W0 files without a digest
+still support ordinary PTQ and replay without a native reference. Save W0
+again from the original model to enable FP scoring.
+
 Save writes a temporary sibling and replaces the destination on success.
 Load memory-maps the file on CPU with `weights_only=True`. It checks the
 adapter, model ID, available revision, architecture, dtype, PLE fusion,

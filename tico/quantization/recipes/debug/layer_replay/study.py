@@ -50,6 +50,7 @@ from tico.quantization.recipes.debug.layer_replay.windows import (
     evaluate_windows,
     windows,
 )
+from tico.quantization.recipes.export.gptq_checkpoint import verify_native_source
 from tico.quantization.wrapq.lifecycle import validate_frozen_model
 
 
@@ -155,6 +156,8 @@ def _study(cfg, report):
     local_quant = validating or not gradient_options
 
     def prepare_inputs(ctx):
+        if gradient_options or "fp_max_bytes" in opts:
+            report["native_source_digest"] = verify_native_source(ctx)
         groups.update(windows(ctx, opts))
         report["windows"] = {
             phase: [

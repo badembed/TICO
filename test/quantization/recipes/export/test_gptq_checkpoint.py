@@ -25,8 +25,10 @@ from tico.quantization.algorithm.gptq.quant import Quantizer
 from tico.quantization.config.gemma4_gptq import Gemma4GPTQConfig
 from tico.quantization.recipes.context import RecipeContext
 from tico.quantization.recipes.export.gptq_checkpoint import (
+    checkpoint_provenance,
     load_gptq_checkpoint,
     save_gptq_checkpoint,
+    verify_native_source,
 )
 
 
@@ -140,6 +142,13 @@ class TestGPTQCheckpointIO(unittest.TestCase):
         self.path.write_bytes(b"bad checkpoint")
         with self.assertRaisesRegex(RuntimeError, "mmap|zip"):
             load_gptq_checkpoint(self.ctx, self.path)
+
+    def test_legacy_checkpoint_only_blocks_native_reference(self):
+        self.ctx.artifacts["gptq_preflight"] = checkpoint_provenance(self.path)
+        with self.assertRaisesRegex(ValueError, "no native source digest"):
+            verify_native_source(self.ctx)
+        load_gptq_checkpoint(self.ctx, self.path)
+        self.assertEqual(set(self.ctx.model.quantizers), {"0", "1"})
 
     def test_checkpoint_replaced_after_preflight(self):
         self.ctx.artifacts["gptq_preflight"] = {"id": "another checkpoint"}

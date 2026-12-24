@@ -105,6 +105,23 @@ def _content_id(
     return digest.hexdigest()
 
 
+def source_digest(model: torch.nn.Module) -> str:
+    """Fingerprint the materialized native state before any GPTQ mutation."""
+    return _content_id({"stage": "native"}, model.state_dict(), {})
+
+
+def verify_native_source(ctx: RecipeContext) -> str:
+    """Require the original FP weights only for native reference measurements."""
+    expected = ctx.artifacts["gptq_preflight"].get("source_digest")
+    if not expected:
+        raise ValueError(
+            "GPTQ checkpoint has no native source digest. Save W0 again for FP scoring."
+        )
+    if source_digest(ctx.require_model()) != expected:
+        raise ValueError("Native FP weights mismatch with GPTQ checkpoint source")
+    return expected
+
+
 def _validate_grids(model: torch.nn.Module, shapes: Any, grids: Any) -> None:
     if (
         not isinstance(shapes, dict)
@@ -168,7 +185,12 @@ def _record(ctx: RecipeContext, path: Path, status: str, data: dict[str, Any]) -
 
 
 def save_gptq_checkpoint(
-    ctx: RecipeContext, path: Path, config: Any, calibration: dict[str, Any]
+    ctx: RecipeContext,
+    path: Path,
+    config: Any,
+    calibration: dict[str, Any],
+    *,
+    native_digest: str | None = None,
 ) -> None:
     """Publish W0 only after the complete quantizer inventory has been checked."""
     model = ctx.require_model()
@@ -198,10 +220,13 @@ def save_gptq_checkpoint(
     }
     if params.get("cache_dtype") is not None:
         params["cache_dtype"] = str(params["cache_dtype"])
+    identity = _identity(ctx)
+    if native_digest is not None:
+        identity["source_digest"] = native_digest
     metadata = dict(
         kind=_KIND,
         version=_VERSION,
-        identity=_identity(ctx),
+        identity=identity,
         gptq=params,
         calibration=calibration,
         modules=shapes,
@@ -266,7 +291,11 @@ def _read_checkpoint(path: Path) -> dict[str, Any]:
 
 def checkpoint_provenance(path: Path) -> dict[str, Any]:
     data = _read_checkpoint(path)
-    return {"id": data["id"], "calibration": data["calibration"]}
+    return {
+        "id": data["id"],
+        "calibration": data["calibration"],
+        "source_digest": data["identity"].get("source_digest"),
+    }
 
 
 def load_gptq_checkpoint(ctx: RecipeContext, path: Path) -> None:
@@ -274,11 +303,17 @@ def load_gptq_checkpoint(ctx: RecipeContext, path: Path) -> None:
     data = _read_checkpoint(path)
     preflight = ctx.artifacts.get("gptq_preflight")
     if preflight and (
-        preflight["id"] != data["id"] or preflight["calibration"] != data["calibration"]
+        preflight["id"] != data["id"]
+        or preflight["calibration"] != data["calibration"]
+        or preflight.get("source_digest") != data["identity"].get("source_digest")
     ):
         raise ValueError("GPTQ checkpoint changed after dataset preflight")
     params = data["gptq"]
-    if data["identity"] != _identity(ctx):
+    # Loading W0 replaces the fresh weights. Native reference scoring verifies
+    # their digest separately, before running the unquantized model.
+    identity = dict(data["identity"])
+    identity.pop("source_digest", None)
+    if identity != _identity(ctx):
         raise ValueError(
             "GPTQ checkpoint model, architecture, dtype or preprocessing mismatch"
         )
