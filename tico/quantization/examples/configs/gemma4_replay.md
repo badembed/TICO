@@ -24,6 +24,8 @@ Loading W0 still requires the original model and processor.
 
 For a quick CPU check with synthetic data, use the
 [Tiny Gemma 4 smoke test](../../recipes/debug/README.md#tiny-gemma-4-replay-smoke-test).
+To compare policies on a trained text model on CPU, use the
+[Laghu-Base replay guide](laghu_replay.md).
 
 | Step | E2B | E4B |
 | --- | --- | --- |

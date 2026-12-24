@@ -31,6 +31,7 @@ from tico.quantization.algorithm.gemma4_gptq.quantizer import (
 from tico.quantization.algorithm.gemma4_gptq.utils import (
     Gemma4Components,
     resolve_gemma4_components,
+    resolve_gemma4_text_components,
     should_quantize_text_stage,
     should_quantize_vision_stage,
 )
@@ -419,16 +420,25 @@ class TestResolveGemma4Components(unittest.TestCase):
     def test_text_only_config_resolves_components(self):
         """Text-only model uses different attr paths."""
         model = MockGemma4Model(dim=64)
+        del model.model.vision_tower
+        del model.model.embed_vision
         conf = Gemma4GPTQConfig(
             weight_bits=4,
             quantize_vision=False,
+            quantize_vision_patch_embed=False,
+            quantize_vision_blocks=False,
+            quantize_vision_pooler=False,
+            quantize_multimodal_embedder=False,
             language_model_attr="model.language_model",
             text_layers_attr="model.language_model.layers",
             lm_head_attr="lm_head",
         )
-        components = resolve_gemma4_components(model, conf)
+        conf.validate()
+        components = resolve_gemma4_text_components(model, conf)
         self.assertIs(components.language_model, model.model.language_model)
         self.assertEqual(len(components.text_layers), 2)
+        with self.assertRaisesRegex(AttributeError, "vision_tower"):
+            resolve_gemma4_components(model, Gemma4GPTQConfig(weight_bits=4))
 
     def test_wrong_type_raises(self):
         model = MockGemma4Model(dim=64)

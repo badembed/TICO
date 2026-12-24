@@ -5,6 +5,12 @@ It applies the same core GPTQ algorithm as [`../gptq/`](../gptq/README.md) and
 [`../qwen3_vl_gptq/`](../qwen3_vl_gptq/README.md), but restructures the
 calibration and conversion flow around Gemma4's multimodal architecture.
 
+With `quantize_vision: false`, GPTQ resolves only the text decoder and LM
+head. A dense `Gemma4ForCausalLM` can use `language_model_attr: model` and
+`text_layers_attr: model.layers` without a vision tower. The
+[Laghu-Base presets](../../examples/configs/laghu_replay.md) show this setup.
+With vision enabled, GPTQ still requires all configured vision modules.
+
 ### Why a separate implementation?
 
 The generic `gptq/` quantizer assumes a single stack of decoder layers

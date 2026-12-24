@@ -49,6 +49,39 @@ from tico.quantization.config.gemma4_gptq import Gemma4GPTQConfig
 
 
 @dataclass
+class Gemma4TextComponents:
+    """Modules shared by the causal LM and multimodal GPTQ text stages."""
+
+    language_model: nn.Module
+    text_layers: nn.ModuleList
+    lm_head: nn.Module
+
+
+def resolve_gemma4_text_components(
+    model: nn.Module, config: Gemma4GPTQConfig
+) -> Gemma4TextComponents:
+    """Resolve the decoder and head without touching a vision tower."""
+    language_model = get_module_by_path(model, config.language_model_attr)
+    text_layers = get_module_by_path(model, config.text_layers_attr)
+    lm_head = get_module_by_path(model, config.lm_head_attr)
+
+    if not isinstance(text_layers, nn.ModuleList):
+        raise TypeError(
+            f"{config.text_layers_attr!r} must resolve to nn.ModuleList. "
+            f"Got {type(text_layers).__name__}."
+        )
+    if not isinstance(language_model, nn.Module):
+        raise TypeError(
+            f"language_model must be nn.Module. "
+            f"Got {type(language_model).__name__}."
+        )
+    if not isinstance(lm_head, nn.Module):
+        raise TypeError(f"lm_head must be nn.Module. Got {type(lm_head).__name__}.")
+
+    return Gemma4TextComponents(language_model, text_layers, lm_head)
+
+
+@dataclass
 class Gemma4Components:
     """
     Resolved Gemma4 module references.
@@ -100,19 +133,12 @@ def resolve_gemma4_components(
     vision_encoder_layers = get_module_by_path(model, config.vision_encoder_layers_attr)
     vision_pooler = get_module_by_path(model, config.vision_pooler_attr)
     multimodal_embedder = get_module_by_path(model, config.multimodal_embedder_attr)
-    language_model = get_module_by_path(model, config.language_model_attr)
-    text_layers = get_module_by_path(model, config.text_layers_attr)
-    lm_head = get_module_by_path(model, config.lm_head_attr)
+    text = resolve_gemma4_text_components(model, config)
 
     if not isinstance(vision_encoder_layers, nn.ModuleList):
         raise TypeError(
             f"{config.vision_encoder_layers_attr!r} must resolve to nn.ModuleList. "
             f"Got {type(vision_encoder_layers).__name__}."
-        )
-    if not isinstance(text_layers, nn.ModuleList):
-        raise TypeError(
-            f"{config.text_layers_attr!r} must resolve to nn.ModuleList. "
-            f"Got {type(text_layers).__name__}."
         )
     if not isinstance(vision_tower, nn.Module):
         raise TypeError(
@@ -137,13 +163,6 @@ def resolve_gemma4_components(
             f"multimodal_embedder must be nn.Module. "
             f"Got {type(multimodal_embedder).__name__}."
         )
-    if not isinstance(language_model, nn.Module):
-        raise TypeError(
-            f"language_model must be nn.Module. "
-            f"Got {type(language_model).__name__}."
-        )
-    if not isinstance(lm_head, nn.Module):
-        raise TypeError(f"lm_head must be nn.Module. Got {type(lm_head).__name__}.")
 
     return Gemma4Components(
         vision_tower=vision_tower,
@@ -152,9 +171,9 @@ def resolve_gemma4_components(
         vision_encoder_layers=vision_encoder_layers,
         vision_pooler=vision_pooler,
         multimodal_embedder=multimodal_embedder,
-        language_model=language_model,
-        text_layers=text_layers,
-        lm_head=lm_head,
+        language_model=text.language_model,
+        text_layers=text.text_layers,
+        lm_head=text.lm_head,
     )
 
 

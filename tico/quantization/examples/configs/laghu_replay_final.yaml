@@ -1,0 +1,67 @@
+# Laghu-Base. Run full PTQ and test the baseline or the selected pipeline.1 override.
+# See laghu_replay.md for the run order and commands.
+extensions:
+  - tico.quantization.recipes.adapters.gemma4_text:register
+
+model:
+  family: gemma4
+  adapter: gemma4_text
+  name_or_path: udgamlabs/Laghu-Base
+  revision: "92792c77c9e4dd6f58ea6deaf321cd116b893eeb"
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cpu
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: raw
+  datasets:
+    - dataset: wikitext2
+      split: train
+      n_samples: 8
+  seq_len: 128
+  decode_steps: 0
+
+model_args:
+  text:
+    ple_embedding_scale_fusion: false
+
+pipeline:
+  - name: gptq
+    checkpoint:
+      mode: load
+      path: ./out/replay-laghu/w0.pt
+
+  - name: ptq
+    enabled: true
+    activation: int16
+    weight: int16
+    linear_weight: uint4
+    embedding_weight: uint8
+    lm_head_weight: uint8
+    norm_weight: int16
+    strict_wrap: true
+    print_model: false
+    print_overrides: false
+    reuse_gptq_qparams: true
+
+evaluation:
+  enabled: true
+  selected_tasks: [ppl]
+  max_seq_len: 2048
+  ppl:
+    dataset: wikitext2
+    split: test
+    mode: raw
+    stride: 512
+    max_seq_len: 2048
+
+export:
+  enabled: true
+  artifacts: [ptq_checkpoint]
+  output_dir: ./out/replay-laghu/final-baseline

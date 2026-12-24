@@ -808,6 +808,8 @@ contract. See the [format and compatibility checks](../../recipes/export/README.
 ### Gemma4 observer replay
 
 For ready-to-run presets, follow the [E2B and E4B replay guide](gemma4_replay.md).
+For a trained text model on a Mac CPU, use the optional
+[Laghu-Base replay presets](laghu_replay.md).
 The example below shows how to adapt an existing recipe.
 
 Copy the [PLE preset](gemma4_quantize_ple8.yaml) to `replay.yaml`. Replace its

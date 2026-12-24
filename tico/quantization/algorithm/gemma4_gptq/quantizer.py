@@ -30,12 +30,14 @@ from tico.quantization.algorithm.gemma4_gptq.utils import (
     gather_single_batch_from_dict,
     gather_single_batch_from_list,
     Gemma4Components,
+    Gemma4TextComponents,
     get_module_by_path,
     get_quantizable_layers,
     iter_cached_batches,
     maybe_move_cache_to_cpu,
     move_tensor_tree,
     resolve_gemma4_components,
+    resolve_gemma4_text_components,
     should_quantize_text_stage,
     should_quantize_vision_stage,
 )
@@ -224,42 +226,45 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
 
         orig_use_cache = self._disable_model_cache(model)
         try:
-            components = resolve_gemma4_components(model, gptq_conf)
             module_name = build_module_name_map(model)
+            components: Gemma4Components | Gemma4TextComponents
+            if gptq_conf.quantize_vision:
+                components = resolve_gemma4_components(model, gptq_conf)
+                if should_quantize_vision_stage(gptq_conf, stage="patch_embed"):
+                    self._quantize_stage_from_raw_replay(
+                        model=model,
+                        stage_module=components.vision_patch_embed,
+                        module_name=module_name,
+                        stage_desc="vision.patch_embed",
+                        vision_only=True,  # Only use vision inputs for vision stages
+                    )
 
-            if should_quantize_vision_stage(gptq_conf, stage="patch_embed"):
-                self._quantize_stage_from_raw_replay(
-                    model=model,
-                    stage_module=components.vision_patch_embed,
-                    module_name=module_name,
-                    stage_desc="vision.patch_embed",
-                    vision_only=True,  # Only use vision inputs for vision stages
-                )
+                if should_quantize_vision_stage(gptq_conf, stage="blocks"):
+                    self._quantize_vision_blocks(
+                        model=model,
+                        components=components,
+                        module_name=module_name,
+                    )
 
-            if should_quantize_vision_stage(gptq_conf, stage="blocks"):
-                self._quantize_vision_blocks(
-                    model=model,
-                    components=components,
-                    module_name=module_name,
-                )
+                if should_quantize_vision_stage(gptq_conf, stage="pooler"):
+                    self._quantize_stage_from_raw_replay(
+                        model=model,
+                        stage_module=components.vision_pooler,
+                        module_name=module_name,
+                        stage_desc="vision.pooler",
+                        vision_only=True,
+                    )
 
-            if should_quantize_vision_stage(gptq_conf, stage="pooler"):
-                self._quantize_stage_from_raw_replay(
-                    model=model,
-                    stage_module=components.vision_pooler,
-                    module_name=module_name,
-                    stage_desc="vision.pooler",
-                    vision_only=True,
-                )
-
-            if should_quantize_vision_stage(gptq_conf, stage="multimodal_embedder"):
-                self._quantize_stage_from_raw_replay(
-                    model=model,
-                    stage_module=components.multimodal_embedder,
-                    module_name=module_name,
-                    stage_desc="vision.multimodal_embedder",
-                    vision_only=True,
-                )
+                if should_quantize_vision_stage(gptq_conf, stage="multimodal_embedder"):
+                    self._quantize_stage_from_raw_replay(
+                        model=model,
+                        stage_module=components.multimodal_embedder,
+                        module_name=module_name,
+                        stage_desc="vision.multimodal_embedder",
+                        vision_only=True,
+                    )
+            else:
+                components = resolve_gemma4_text_components(model, gptq_conf)
 
             if should_quantize_text_stage(gptq_conf, stage="layers"):
                 self._quantize_text_layers(
@@ -369,7 +374,7 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
     def _quantize_text_layers(
         self,
         model: nn.Module,
-        components: Gemma4Components,
+        components: Gemma4Components | Gemma4TextComponents,
         module_name: dict[nn.Module, str],
     ) -> None:
         """

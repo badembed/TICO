@@ -1,0 +1,108 @@
+# Laghu-Base. Reuse the calibration cache and check the ranking on longer windows.
+# See laghu_replay.md for the run order and commands.
+extensions:
+  - tico.quantization.recipes.adapters.gemma4_text:register
+
+model:
+  family: gemma4
+  adapter: gemma4_text
+  name_or_path: udgamlabs/Laghu-Base
+  revision: "92792c77c9e4dd6f58ea6deaf321cd116b893eeb"
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cpu
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: raw
+  datasets:
+    - dataset: wikitext2
+      split: train
+      n_samples: 8
+  seq_len: 128
+  decode_steps: 0
+
+model_args:
+  text:
+    ple_embedding_scale_fusion: false
+
+pipeline:
+  - name: gptq
+    checkpoint:
+      mode: load
+      path: ./out/replay-laghu/w0.pt
+
+  - name: ptq
+    enabled: true
+    activation: int16
+    weight: int16
+    linear_weight: uint4
+    embedding_weight: uint8
+    lm_head_weight: uint8
+    norm_weight: int16
+    strict_wrap: true
+    print_model: false
+    print_overrides: false
+    reuse_gptq_qparams: true
+
+evaluation:
+  enabled: true
+  selected_tasks: [ppl]
+  max_seq_len: 2048
+  ppl:
+    dataset: wikitext2
+    split: validation
+    mode: raw
+
+export:
+  enabled: false
+
+observer_replay:
+  target:
+    component: text
+    layers: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27]
+    modules: [mlp.down_proj]
+    observers: [act_in]
+  cache:
+    storage: disk
+    mode: load
+    path: ./out/replay-laghu/calib
+    max_bytes: 2147483648
+  candidates:
+    - name: minmax
+      spec: {kind: affine, dtype: int16, observer: minmax}
+    - name: mse
+      spec: {kind: affine, dtype: int16, observer: mse}
+    - name: dataset_mse
+      spec: {kind: affine, dtype: int16, observer: dataset_mse}
+    - name: octav
+      spec: {kind: affine, dtype: int16, observer: mse_octav}
+    - name: minmax8
+      spec: {kind: affine, dtype: int8, observer: minmax}
+    - name: mse8
+      spec: {kind: affine, dtype: int8, observer: mse}
+    - name: dataset_mse8
+      spec: {kind: affine, dtype: int8, observer: dataset_mse}
+    - name: octav8
+      spec: {kind: affine, dtype: int8, observer: mse_octav}
+    - name: mx8
+      spec: {kind: mx, elem_format: int8, axis: -1, round: nearest}
+  verify_full_ptq: []
+
+layer_replay:
+  mode: validate
+  seed: 17
+  selection:
+    count: 4
+    length: 128
+  development:
+    count: 2
+    length: 512
+  representatives: 4
+  shortlist: 4
+  max_bytes: 268435456

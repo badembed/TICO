@@ -1,0 +1,53 @@
+# Laghu-Base. Save GPTQ weights and their quantization grids before PTQ.
+# See laghu_replay.md for the run order and commands.
+extensions:
+  - tico.quantization.recipes.adapters.gemma4_text:register
+
+model:
+  family: gemma4
+  adapter: gemma4_text
+  name_or_path: udgamlabs/Laghu-Base
+  revision: "92792c77c9e4dd6f58ea6deaf321cd116b893eeb"
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cpu
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: raw
+  datasets:
+    - dataset: wikitext2
+      split: train
+      n_samples: 8
+  seq_len: 128
+  decode_steps: 0
+
+model_args:
+  text:
+    ple_embedding_scale_fusion: false
+
+pipeline:
+  - name: gptq
+    enabled: true
+    weight_bits: 4
+    language_model_attr: model
+    text_layers_attr: model.layers
+    quantize_vision: false
+    quantize_vision_patch_embed: false
+    quantize_vision_blocks: false
+    quantize_vision_pooler: false
+    quantize_multimodal_embedder: false
+    checkpoint:
+      mode: save
+      path: ./out/replay-laghu/w0.pt
+
+evaluation:
+  enabled: false
+
+export:
+  enabled: false
