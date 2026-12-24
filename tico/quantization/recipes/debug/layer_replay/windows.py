@@ -12,7 +12,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-"""Disjoint raw WikiText validation documents for screening and development."""
+"""Disjoint WikiText validation documents for screening and development."""
 
 import math
 import random
@@ -25,6 +25,8 @@ from tico.quantization.evaluation.vlm_eval_utils import get_dataset
 from tico.quantization.recipes.data.dataset_usage import EVALUATION_ROLE
 from tico.quantization.recipes.debug.layer_replay.cache import digest, tensor_record
 from tico.quantization.recipes.debug.layer_replay.evaluation import now
+
+from tico.quantization.wrapq.utils.metrics import _render_chat_prefix
 
 
 def documents(rows):
@@ -43,6 +45,17 @@ def documents(rows):
 
 def windows(ctx, options):
     rows, _ = get_dataset("wikitext2", role=EVALUATION_ROLE, split="validation", n=-1)
+    tokenizer = ctx.processor.tokenizer
+    prefix = None
+    length = 0
+    if ctx.cfg["evaluation"]["ppl"]["mode"] == "chat-prefix":
+        text = _render_chat_prefix(ctx.processor, tokenizer)
+        prefix = tokenizer(text, return_tensors="pt", add_special_tokens=False)[
+            "input_ids"
+        ]
+        length = prefix.size(1)
+        if not 0 < length < options["selection"]["length"]:
+            raise ValueError("Chat prefix must leave room for selection content")
     docs = list(dict.fromkeys(documents(rows)))
     # Partition before shuffling so repeated runs can use disjoint documents.
     docs = docs[options.get("fold", 0) :: options.get("folds", 1)]
@@ -56,13 +69,20 @@ def windows(ctx, options):
             key = digest(text)
             if key in seen:
                 continue
-            ids = ctx.processor.tokenizer(
-                text, return_tensors="pt", truncation=True, max_length=spec["length"]
-            )["input_ids"][:, : spec["length"]]
+            size = spec["length"] - length
+            ids = tokenizer(
+                text,
+                return_tensors="pt",
+                truncation=True,
+                max_length=size,
+                **({"add_special_tokens": False} if prefix is not None else {}),
+            )["input_ids"][:, :size]
+            if prefix is not None:
+                ids = torch.cat((prefix, ids), dim=1)
             if ids.shape != (1, spec["length"]):
                 continue
             seen.add(key)
-            group.append((key, ids))
+            group.append((key, ids, length))
             if len(group) == spec["count"]:
                 break
         if len(group) != spec["count"]:
@@ -73,7 +93,7 @@ def windows(ctx, options):
     return result
 
 
-def token_loss(logits, ids, reference=None):
+def token_loss(logits, ids, reference=None, *, prefix=0):
     if (
         logits.shape[:2] != ids.shape
         or reference is not None
@@ -81,7 +101,7 @@ def token_loss(logits, ids, reference=None):
     ):
         raise ValueError("Logit and window shape mismatch")
     loss = kl = 0.0
-    for i in range(0, ids.size(1) - 1, 32):
+    for i in range(max(0, prefix - 1), ids.size(1) - 1, 32):
         end = min(i + 32, ids.size(1) - 1)
         logq = logits[:, i:end].double().log_softmax(-1)
         loss -= (
@@ -103,7 +123,7 @@ def evaluate_windows(ctx, group, *, cache=None, blocks=None, fp=None, save_limit
     per_document = {}
     kl = tokens = used = 0
     outputs = []
-    for key, ids in group:
+    for key, ids, prefix in group:
         mask = torch.ones_like(ids, dtype=torch.bool)
         with cache.capture(blocks, mask) if cache is not None else nullcontext():
             logits = ctx.require_model()(
@@ -117,11 +137,12 @@ def evaluate_windows(ctx, group, *, cache=None, blocks=None, fp=None, save_limit
                 raise ValueError(f"FP logits need at least {used} bytes")
             fp[key] = logits.detach().to("cpu", copy=True)
         reference = fp[key] if fp and save_limit is None else None
-        loss, div = token_loss(logits, ids, reference)
+        loss, div = token_loss(logits, ids, reference, prefix=prefix)
         outputs.append(tensor_record(logits))
-        per_document[key] = loss / (ids.numel() - 1)
+        count = ids.numel() - max(1, prefix)
+        per_document[key] = loss / count
         kl += div
-        tokens += ids.numel() - 1
+        tokens += count
         del logits
     result = dict(
         mean_nll=sum(per_document.values()) / len(group),

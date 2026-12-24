@@ -105,11 +105,19 @@ def summarize(rows, shortlist):
         ranks["kl"] = rank_report(
             {k: r["selection"]["kl"] for k, r in rows.items()}, dev
         )
+    methods = {}
     for plan in ("first", "uniform", "stratified"):
-        scores = {
+        methods[plan] = {
             k: r["local"]["aggregate"][plan]["target_off"]["nmse"]
             for k, r in rows.items()
         }
+    first = next(iter(rows.values()))
+    if "gradient" in first:
+        for metric in first["gradient"]["scores"]:
+            methods[metric] = {
+                k: r["gradient"]["scores"][metric] for k, r in rows.items()
+            }
+    for plan, scores in methods.items():
         ranks[plan] = rank_report(scores, dev)
         pool = ranks[plan]["order"][:shortlist]
         # Lexicographic stages prevent rejected candidates from entering the top K.

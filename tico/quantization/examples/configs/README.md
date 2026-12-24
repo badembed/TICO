@@ -889,8 +889,10 @@ layer_replay:
   max_bytes: 4294967296
 ```
 
-This mode scores separate causal windows from raw WikiText-2 validation
-articles. Omit PPL stride and per-task length. Each window uses the first
+This mode scores separate causal windows from WikiText-2 validation articles.
+Use `mode: raw` or `mode: chat-prefix` in `evaluation.ppl`. In the latter case
+each length includes the rendered prefix. Only content tokens are targets.
+Omit PPL stride and per-task length. Each window uses the first
 `length` tokens of a different qualifying document. Long windows are reserved
 first. A shortfall fails the run. For two independent repeats set `folds: 2`,
 use `fold: 0` then `fold: 1` and change `seed`. Defaults use one fold and index
@@ -911,6 +913,31 @@ that list empty. `shortlist` must be at least three. Set `representatives`
 large enough to cover all observed strata. To evaluate a global policy list
 every intended layer in `observer_replay.target.layers`. Sampling affects
 only the [local scoring step](../../recipes/debug/README.md#layer-replay).
+
+#### Optional gradient scoring
+
+Omit `layer_replay.gradient_scoring` for ordinary layer replay. To run a
+research comparison, add the following mapping inside `layer_replay`.
+
+```yaml
+gradient_scoring:
+  max_bytes: 4294967296
+  probes: 4
+  metric: seq_grad2
+```
+
+The required positive byte limit covers the native FP input, output, signed
+gradient, probe tensors and activation masks stored on CPU. The temporary
+autograd graph and logits require additional memory. Use `probes: 0` (default)
+through `4`. Probes use the selection seed and fixed prefixes. Each probe adds
+one backward pass per selection window. For example, four probes report
+`vjp_1` through `vjp_4` using cumulative means.
+
+The shortlist metric can be `seq_grad2` (default), `signed`, `abs_grad`,
+`native_nmse` or an available `vjp_N`. Validation reports all of them alongside
+the ordinary QUANT comparison. Gradient cascade mode skips the QUANT block
+cache and scores all target layers on native inputs. Keep the same targets,
+calibration, documents and budgets for [comparisons](../../recipes/debug/README.md#native-gradient-scoring).
 
 ### GPTQ SMSE sensitivity
 

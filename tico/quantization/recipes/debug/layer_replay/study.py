@@ -24,6 +24,7 @@ import yaml
 
 from tico.quantization import convert
 from tico.quantization.recipes.config import to_plain_data
+from tico.quantization.recipes.debug.layer_replay import gradients
 from tico.quantization.recipes.debug.layer_replay.cache import digest, input_id
 from tico.quantization.recipes.debug.layer_replay.evaluation import (
     inventory,
@@ -57,12 +58,20 @@ def validate_study(cfg):
     opts = cfg["layer_replay"]
     evaluation = cfg["evaluation"]
     ppl = evaluation["ppl"]
-    if evaluation["selected_tasks"] != ["ppl"] or (
-        ppl.get("dataset"),
-        ppl.get("split"),
-        ppl.get("mode"),
-    ) != ("wikitext2", "validation", "raw"):
-        raise ValueError("Layer replay requires raw wikitext2 validation PPL only")
+    if "gradient_scoring" in opts:
+        gradients.validate_gradient_options(opts["gradient_scoring"])
+    if (
+        evaluation["selected_tasks"] != ["ppl"]
+        or ppl.get("mode") not in ("raw", "chat-prefix")
+        or (
+            ppl.get("dataset"),
+            ppl.get("split"),
+        )
+        != ("wikitext2", "validation")
+    ):
+        raise ValueError(
+            "Layer replay requires raw or chat-prefix wikitext2 validation PPL only"
+        )
     if (
         "max_windows" in cfg["observer_replay"]
         or "stride" in ppl
@@ -80,6 +89,7 @@ def validate_study(cfg):
         "selection",
         "development",
         "fp_max_bytes",
+        "gradient_scoring",
     }:
         raise ValueError("Unknown layer_replay option")
     if (
@@ -140,13 +150,28 @@ def _study(cfg, report):
     validating = opts["mode"] == "validate"
     groups = {}
     fp = {}
+    native = []
+    gradient_options = opts.get("gradient_scoring")
+    local_quant = validating or not gradient_options
 
     def prepare_inputs(ctx):
         groups.update(windows(ctx, opts))
         report["windows"] = {
-            phase: [dict(document=k, tokens=input_id(x)) for k, x in group]
+            phase: [
+                dict(document=k, tokens=input_id(x), prefix_tokens=n)
+                for k, x, n in group
+            ]
             for phase, group in groups.items()
         }
+        if gradient_options:
+            batches, report["gradient_capture"] = gradients.collect(
+                ctx,
+                groups["selection"],
+                gradient_options,
+                replay["target"]["layers"],
+                opts["seed"],
+            )
+            native.extend(batches)
         if "fp_max_bytes" in opts:
             report["fp"] = evaluate_windows(
                 ctx, groups["selection"], fp=fp, save_limit=opts["fp_max_bytes"]
@@ -157,9 +182,12 @@ def _study(cfg, report):
     )
     model = ctx.require_model()
     blocks, roles = ctx.adapter.replay_mlp_blocks(model, owners)
-    coverage = plans(roles, opts["representatives"])
-    if not validating:
-        coverage = {"stratified": coverage["stratified"]}
+    if local_quant:
+        coverage = plans(roles, opts["representatives"])
+        if not validating:
+            coverage = {"stratified": coverage["stratified"]}
+    else:
+        coverage = {}
     cache = BlockCache(coverage, opts["max_bytes"])
     report.update(
         roles=roles,
@@ -167,16 +195,23 @@ def _study(cfg, report):
         weights=locked,
         options=opts,
         source=dict(
-            dataset="wikitext2", split="validation", mode="raw", role="evaluation"
+            dataset="wikitext2",
+            split="validation",
+            mode=cfg["evaluation"]["ppl"]["mode"],
+            role="evaluation",
         ),
     )
     rows = report["results"]
     original = inventory(model)
     start = now()
     baseline = evaluate_windows(
-        ctx, groups["selection"], cache=cache, blocks=blocks, fp=fp
+        ctx,
+        groups["selection"],
+        cache=cache if local_quant else None,
+        blocks=blocks,
+        fp=fp,
     )
-    report["capture_seconds"] = now() - start
+    report["capture_seconds"] = now() - start if local_quant else 0.0
     report["quant_bytes"] = cache.used
     report["quant_events"] = sum(map(len, cache.samples.values()))
     rows["baseline"] = dict(selection=baseline, replay_seconds=0)
@@ -202,13 +237,24 @@ def _study(cfg, report):
             grid = row["grid"] = grid_id(owners)
             row["duplicate_of"] = distinct.get(grid)
             if not row["duplicate_of"] or validating:
-                row["local"] = cache.score(blocks, baseline=name == "baseline")
+                if local_quant:
+                    row["local"] = cache.score(blocks, baseline=name == "baseline")
+                if native:
+                    row["gradient"] = gradients.score(native, blocks)
             distinct.setdefault(grid, name)
         row["local_seconds"] = now() - start
+
+    def priority(k):
+        if gradient_options:
+            return rows[k]["gradient"]["scores"][
+                gradient_options.get("metric", "seq_grad2")
+            ]
+        return rows[k]["local"]["aggregate"]["stratified"]["target_off"]["nmse"]
+
     pool = sorted(
         distinct.values(),
         key=lambda k: (
-            rows[k]["local"]["aggregate"]["stratified"]["target_off"]["nmse"],
+            priority(k),
             k,
         ),
     )[: opts["shortlist"]]

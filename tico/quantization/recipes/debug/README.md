@@ -98,6 +98,49 @@ complete PTQ stage as in [observer replay](#observer-replay).
   separately. Small synthetic results alone cannot establish transfer to
   production windows or hardware.
 
+## Native gradient scoring
+
+Enable [gradient scoring](../../examples/configs/README.md#optional-gradient-scoring)
+in a layer replay recipe and run the same inspector command with a fresh
+output path. Use `validate` first. The experiment leaves the GPTQ handoff,
+CALIB events and candidate grids unchanged.
+
+Before loading W0, the inspector uses the native HF model in evaluation mode
+with KV caching disabled. Parameters are temporarily frozen. The first selected
+MLP output starts the graph and subsequent outputs remain connected. Hooks
+return the live outputs to the decoder. Each batch produces one signed gradient
+per invocation from the sum of shifted next-token cross-entropies. A missing
+or disconnected boundary fails the run. Chat-prefix positions contribute
+context and are excluded from the target loss.
+
+Each candidate runs its real quantized MLP on the saved native input X.
+Define δ as its output minus the matching native output Y. This includes
+all differences between that FP block and the candidate. Use `native_nmse`
+on exactly these pairs to isolate the effect of the scoring method. The QUANT
+target-off ranking remains a separate comparison. Native scoring uses all
+explicit targets, even when the QUANT comparison samples representatives.
+
+Read `gradient_capture` for the CPU tensor bytes, forward and backward counts
+and elapsed time. Each row's `gradient` stores the raw sums, scored token
+count, error energy, normalized scores and elapsed time. Smaller scores
+rank first. Divide the following sums by scored tokens across all sequences.
+
+- `signed` sums G times δ, preserving the first-order direction.
+- `abs_grad` sums |G| times δ².
+- `seq_grad2` sums G² times δ². G differentiates the sequence loss, so its
+  square includes cross-token terms. This statistic does not estimate an
+  exact Hessian or Fisher matrix.
+- `vjp_N` approximates the local quadratic term of KL(FP || candidate). For
+  each probe, independently sample one label per scored position from detached
+  FP probabilities and differentiate their summed negative log likelihood.
+  Sum the products of this gradient and δ across calls and coordinates within
+  each sequence, square each sequence projection and divide by two. Sum over
+  sequences and average the first N probes.
+
+Compare measured cascade time and development regret with gradient scoring
+disabled. The native path uses ordinary autograd throughout. It requires
+neither a custom Circle backward nor gradient-based observer calibration.
+
 ## Debug workflows
 
 | Task | Guide |

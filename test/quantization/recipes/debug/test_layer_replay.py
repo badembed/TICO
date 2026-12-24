@@ -118,7 +118,7 @@ def _tokenize(self, text, **kwargs):
 
 
 @unittest.skipUnless(fixture._has_gemma4(), "Gemma4 requires compatible transformers")
-class TestLayerReplayIntegration(_ReplayFixture):
+class _LayerReplayFixture(_ReplayFixture):
     def setUp(self):
         super().setUp()
         self.cfg["runtime"]["seed"] = 12
@@ -147,6 +147,8 @@ class TestLayerReplayIntegration(_ReplayFixture):
             )
         )
 
+
+class TestLayerReplayIntegration(_LayerReplayFixture):
     def test_real_mlp_replay_and_shortlist(self):
         from tico.quantization.examples import inspector
 

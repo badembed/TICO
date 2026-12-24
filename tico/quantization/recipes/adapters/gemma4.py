@@ -582,6 +582,21 @@ class Gemma4Adapter(ModelAdapter):
                 model(**move_to_device(dict(batch), ctx.device))
 
     @staticmethod
+    def native_replay_mlps(model, layers):
+        """Identify pre-GPTQ text MLP outputs at the decoder's residual boundary."""
+        from transformers.models.gemma4.modeling_gemma4 import Gemma4TextDecoderLayer
+
+        blocks = {}
+        for layer in model.modules():
+            if isinstance(layer, Gemma4TextDecoderLayer) and layer.layer_idx in layers:
+                if layer.layer_idx in blocks:
+                    raise ValueError(f"Duplicate native Gemma4 layer {layer.layer_idx}")
+                blocks[layer.layer_idx] = layer.mlp
+        if set(blocks) != set(layers) or len(set(blocks.values())) != len(layers):
+            raise ValueError("Missing or shared native Gemma4 MLP")
+        return blocks
+
+    @staticmethod
     def replay_mlp_blocks(model, owners):
         """Bind selected Linear owners to physical MLP, attention and KV roles."""
         from tico.quantization.wrapq.wrappers.gemma4.quant_text_decoder_layer import (
