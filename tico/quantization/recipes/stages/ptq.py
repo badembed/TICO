@@ -192,10 +192,15 @@ class PTQStage(Stage):
         else:
             # Quantizers may live on the original FP owner, but weight observers
             # always live in the prepared PTQ tree.
+            checkpoint = ctx.artifacts.get("gptq_checkpoint")
+            strict = (
+                {"expected_names": checkpoint["expected_names"]} if checkpoint else {}
+            )
             stats = inject_gptq_qparams(
                 q_model,
                 quantizers,
                 verbose=_qparam_reuse_verbose(ctx, stage_cfg),
+                **strict,
             )
             clear_gptq_quantizers(q_model)
 

@@ -235,6 +235,7 @@ def inject_gptq_qparams(
     weight_obs_name: str = "weight",
     *,
     verbose: bool = False,
+    expected_names: list[str] | None = None,
 ) -> dict[str, int]:
     """Validate every matched GPTQ grid, then inject and lock its PTQ qparams."""
     seen: set[str] = set()
@@ -258,6 +259,14 @@ def inject_gptq_qparams(
 
         pending.append(_validated_gptq_qparams(module, obs, quantizer))
         seen.add(module.fp_name)
+
+    if expected_names is not None:
+        expected = set(expected_names)
+        if seen != expected or set(gptq_quantizers) != expected:
+            raise ValueError(
+                f"Incomplete GPTQ checkpoint handoff: missing or unused={sorted(expected - seen)}, "
+                f"unexpected={sorted(set(gptq_quantizers) - expected)}"
+            )
 
     # A later invalid pair (including an unsupported fold) must not leave earlier
     # observers locked with only part of the requested handoff applied.

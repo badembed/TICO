@@ -353,6 +353,7 @@ def _requires_calibration_inputs(
     adapter_requirement = getattr(adapter, "requires_calibration_inputs", None)
     needs_calibration = callable(adapter_requirement) and bool(adapter_requirement(cfg))
 
+    active = []
     for stage_cfg in cfg.get("pipeline", []):
         if not isinstance(stage_cfg, Mapping):
             raise TypeError("Each pipeline stage must be a mapping.")
@@ -361,12 +362,31 @@ def _requires_calibration_inputs(
         # Resolve every enabled stage before model loading, even after an earlier
         # operation has established that calibration is needed.
         stage = get_stage(stage_cfg["name"])
+        active.append(stage_cfg)
+        requirement = getattr(stage, "requires_calibration_for", None)
+        if callable(requirement):
+            required = requirement(stage_cfg, adapter)
+            needs_calibration = needs_calibration or required
+            continue
         # Legacy stages and test doubles may predate this metadata.
         # Preserve the previous runner behavior by conservatively treating
         # an unannotated enabled stage as a calibration consumer.
         needs_calibration = needs_calibration or bool(
             getattr(stage, "requires_calibration_inputs", True)
         )
+    if any(stage_name_matches(s["name"], "gptq") and "checkpoint" in s for s in active):
+        if (
+            not stage_name_matches(active[0]["name"], "gptq")
+            or len(active) > 2
+            or (len(active) == 2 and not stage_name_matches(active[1]["name"], "ptq"))
+        ):
+            raise ValueError(
+                "GPTQ checkpoint requires GPTQ first, followed only by optional PTQ."
+            )
+        if len(active) == 1 and cfg.get("export", {}).get("enabled", False):
+            raise ValueError(
+                "GPTQ checkpoint export requires PTQ. Disable export for standalone GPTQ."
+            )
     return needs_calibration
 
 

@@ -70,6 +70,51 @@ class TestRunnerPreflight(unittest.TestCase):
             },
         }
 
+    def test_GPTQCheckpoint_preflight(self):
+        adapter = get_adapter("gemma4")
+        load = {"name": "GpTQ", "checkpoint": {"mode": "load", "path": "w0.pt"}}
+        save = {"name": "gptq", "checkpoint": {"mode": "save", "path": "w0.pt"}}
+        ptq = {"name": "PTQ"}
+        for pipeline, required in (
+            ([load], False),
+            ([save], True),
+            ([load, ptq], True),
+            ([dict(ptq, enabled=False), load], False),
+            ([{"name": "gptq"}], True),
+        ):
+            self.assertEqual(
+                _requires_calibration_inputs(self._config(pipeline), adapter), required
+            )
+        with patch.object(adapter, "requires_calibration_inputs", return_value=True):
+            self.assertTrue(_requires_calibration_inputs(self._config([load]), adapter))
+        with self.assertRaisesRegex(ValueError, "export requires PTQ"):
+            _requires_calibration_inputs(
+                self._config([save], adapter_requires_inputs=True), adapter
+            )
+        for pipeline, message in (
+            ([ptq, load], "first"),
+            ([{"name": "cle"}, load], "first"),
+            ([save, load], "first"),
+            ([load, {"name": "gptq"}], "first"),
+            ([load, ptq, ptq], "first"),
+            ([dict(load, percdamp=0.1)], "percdamp"),
+            ([dict(save, unknown=1)], "unknown"),
+            ([dict(save, groupsize=128)], "groupsize"),
+            ([dict(load, checkpoint={"mode": "cache", "path": "w0.pt"})], "mode"),
+            ([dict(load, checkpoint={"mode": "load", "path": " "})], "path"),
+            ([dict(load, checkpoint=dict(load["checkpoint"], other=True))], "exactly"),
+        ):
+            with (
+                self.subTest(pipeline=pipeline),
+                patch(
+                    "tico.quantization.recipes.runner.resolve_adapter",
+                    return_value=adapter,
+                ),
+                patch.object(adapter, "load_model", side_effect=AssertionError),
+                self.assertRaisesRegex(ValueError, message),
+            ):
+                QuantizationRunner().run(self._config(pipeline))
+
     def test_invalid_stage_after_calibration_consumer(self):
         for invalid, error, message in (
             ({"name": "unknown_preflight"}, KeyError, "Unknown quantization stage"),

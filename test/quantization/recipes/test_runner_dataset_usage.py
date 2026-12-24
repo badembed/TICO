@@ -96,6 +96,33 @@ class TestRunnerDatasetUsage(unittest.TestCase):
             "export": {"enabled": False},
         }
 
+    def test_GPTQCheckpoint_data_policy_and_builder_calls(self):
+        from tico.quantization.recipes.stages.gptq import GPTQStage
+        from tico.quantization.recipes.stages.ptq import PTQStage
+
+        adapter = _FakeAdapter()
+        cfg = self._base_config()
+        cfg["pipeline"] = [
+            {"name": "GPTQ", "checkpoint": {"mode": "load", "path": "w0.pt"}}
+        ]
+        with (
+            patch(
+                "tico.quantization.recipes.runner.resolve_adapter", return_value=adapter
+            ),
+            patch.object(adapter, "gptq_checkpoint_contract", create=True),
+            patch.object(GPTQStage, "run", side_effect=lambda ctx, stage: ctx),
+            patch.object(PTQStage, "run", side_effect=lambda ctx, stage: ctx),
+        ):
+            QuantizationRunner().run(cfg)
+            self.assertEqual((adapter.load_calls, adapter.build_calls), (1, 0))
+            cfg["pipeline"].append({"name": "ptq"})
+            with self.assertRaises(DatasetUsageError):
+                QuantizationRunner().run(cfg)
+            self.assertEqual((adapter.load_calls, adapter.build_calls), (1, 0))
+            cfg["calibration"]["datasets"][0]["split"] = "train"
+            QuantizationRunner().run(cfg)
+            self.assertEqual((adapter.load_calls, adapter.build_calls), (2, 1))
+
     def test_evaluation_only_run_skips_calibration_loading(self):
         adapter = _FakeAdapter()
         cfg = self._base_config()

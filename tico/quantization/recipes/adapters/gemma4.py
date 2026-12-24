@@ -193,6 +193,23 @@ class Gemma4Adapter(ModelAdapter):
         install_gemma4_compact_vision(ctx.model)
         return ctx
 
+    def gptq_checkpoint_contract(self, ctx: RecipeContext) -> dict[str, Any]:
+        """Identify load-time transformations independently of the PTQ dataset."""
+        config = ctx.require_model().config
+        contract = dict(self.get_calibration_contract(ctx))
+        contract.update(
+            revision=getattr(config, "_commit_hash", None),
+            architecture=to_plain_data(config.to_dict()),
+            chat_template=getattr(ctx.processor, "chat_template", None),
+            tokenizer=type(getattr(ctx.processor, "tokenizer", None)).__qualname__,
+            attention=getattr(config.get_text_config(), "_attn_implementation", None),
+            ple_fusion=gemma4_ple_scale_fusion_enabled(ctx.cfg.get("model_args", {})),
+            fused_modules=list(ctx.artifacts.get("gemma4_ple_scale_fused_modules", ())),
+            processor=type(ctx.processor).__qualname__,
+            trust_remote_code=bool(ctx.cfg["model"].get("trust_remote_code", True)),
+        )
+        return contract
+
     def get_calibration_contract(self, ctx: RecipeContext) -> Mapping[str, Any]:
         """Keep cached sensitivities tied to the supported vision computation."""
         image_size = self._calibration_image_size(ctx.cfg)

@@ -138,6 +138,35 @@ runtime check. Direct `tico.convert()` or
 Unknown routes do not gain an executability guarantee from a successful
 preflight; moving the model or changing execution inputs requires checking again.
 
+## Post-GPTQ state
+
+[GPTQ checkpoint configuration](../../examples/configs/README.md#gemma4-gptq-checkpoint)
+selects an intermediate file written by `gptq_checkpoint.py` after GPTQ convert
+and before PTQ prepare. Use the final frozen `quantized_model.pt` with
+`evaluate --checkpoint`. The intermediate file contains no activation grids.
+
+Version 1 (`tico.gptq`) stores the complete floating-point state dictionary,
+shared storage aliases, quantized Linear paths and weight shapes, and unsigned
+W4/W8 grids indexed by `fp_name`. Each grid keeps scalar maxq, perchannel flag,
+FP32 scales and zero points in their original shapes. Per-channel grids use
+output axis 0. Grouped GPTQ lacks a complete group map and is rejected.
+The file includes GPTQ settings and source data provenance without raw inputs,
+sensitivity tensors, HF credentials or the model object.
+
+Save writes a temporary sibling and replaces the destination on success.
+Load memory-maps the file on CPU with `weights_only=True`. It checks the
+adapter, model ID, available revision, architecture, dtype, PLE fusion,
+compact vision and processor contract, tensor keys, shapes, layouts, aliases,
+grid inventory and content digest before copying into existing parameters.
+A full digest scan adds I/O and can increase resident memory. Use trusted
+artifacts. The digest detects accidental changes and does not authenticate
+the file. Restored grids follow their Linear devices. PTQ checks every
+declared owner and folding adjustment before locking any grid.
+
+`ctx.artifacts["gptq_checkpoint"]` reports the path, status, content ID,
+expected names, algorithm settings and original `gptq_calibration`. The
+current recipe's `calibration` section records the new data sources.
+
 ## Artifact naming
 
 Use stable, predictable artifact names. Avoid embedding timestamps in filenames

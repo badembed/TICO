@@ -214,6 +214,10 @@ python -m tico.quantization.examples.quantize \
   --output-dir ./out/llama
 ```
 
+For repeated Gemma4 PTQ runs, [save and reload the post-GPTQ weights and
+grids](configs/README.md#gemma4-gptq-checkpoint). Each run still calibrates PTQ
+and produces its own frozen checkpoint for `evaluate --checkpoint`.
+
 #### Quantize output and diagnostics
 
 `quantize.py` prints a high-level config summary before loading the model. This

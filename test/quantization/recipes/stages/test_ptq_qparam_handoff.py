@@ -167,6 +167,21 @@ class TestPTQQParamHandoff(unittest.TestCase):
         prepared_model.wrapped = top_level_wrapper
         return source_model, prepared_model, observer, quantizers, scale, zero
 
+    def test_GPTQCheckpoint_incomplete_handoff_is_atomic(self):
+        for unused in (True, False):
+            source, prepared, observer, quantizers, _, _ = self._build_handoff_models()
+            if unused:
+                quantizers["other"] = quantizers["linear"]
+            ctx = RecipeContext(cfg={}, adapter=DummyAdapter(), model=source)
+            ctx.artifacts["gptq_checkpoint"] = {"expected_names": ["linear", "other"]}
+            with (
+                patch.object(ptq_mod, "prepare", return_value=prepared),
+                self.assertRaisesRegex(ValueError, "incomplete|Incomplete"),
+            ):
+                PTQStage().run(ctx, {"name": "ptq"})
+            self.assertFalse(observer._qparams_locked)
+            self.assertIsNone(ctx.adapter.calibrated_model)
+
     def test_stage_reuses_nested_owner_qparams_in_prepared_tree(self):
         """PTQStage should reuse GPTQ qparams in the prepared observer tree."""
         (

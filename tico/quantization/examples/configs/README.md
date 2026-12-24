@@ -769,6 +769,41 @@ pipeline:
     enabled: true
 ```
 
+### Gemma4 GPTQ checkpoint
+
+The optional `checkpoint` mapping on the enabled `gptq` stage has exactly two
+required fields. Set `mode` to `save` or `load` and `path` to a nonempty file
+path relative to the working directory or an absolute path. Omit the mapping
+for the ordinary pipeline. Use a separate path outside the PTQ output directories.
+
+For example, keep the mixed W4/W8 policies in the
+[PLE preset](gemma4_quantize_ple8.yaml) and run from the repository root with
+model and calibration data access. The second override replaces the entire
+first pipeline entry, removing its algorithm options.
+
+```bash
+recipe=tico/quantization/examples/configs/gemma4_quantize_ple8.yaml
+python -m tico.quantization.examples.quantize --config "$recipe" \
+  --set 'pipeline.0.checkpoint={mode: save, path: ./out/gemma4/w0.pt}' \
+  --output-dir ./out/control-save
+python -m tico.quantization.examples.quantize --config "$recipe" \
+  --set 'pipeline.0={name: gptq, checkpoint: {mode: load, path: ./out/gemma4/w0.pt}}' \
+  --output-dir ./out/control-load
+```
+
+Only GPTQ followed by optional PTQ may be active. Disabled entries are ignored.
+For a standalone intermediate file, disable PTQ, evaluation and export. Save
+uses the default Gemma4 GPTQ variant, `groupsize: -1` and 4- or 8-bit Linear
+weights. Load accepts only `name`, `enabled`, `verbose` and `checkpoint`.
+Unknown fields and algorithm options such as `percdamp` on load are errors.
+
+Load still constructs the original model and processor. It skips GPTQ input
+collection, sensitivity and weight optimization. PTQ or an adapter operation
+can still require calibration data. Use `reuse_gptq_qparams: true` (default)
+to lock all saved grids. Explicit `false` recalculates weight grids from the
+restored weights. PTQ can use different samples under the same preprocessing
+contract. See the [format and compatibility checks](../../recipes/export/README.md#post-gptq-state).
+
 ### GPTQ SMSE sensitivity
 
 When GPTQ uses sensitivity-aware MSE, set `pipeline.<index>.mse: smse` and

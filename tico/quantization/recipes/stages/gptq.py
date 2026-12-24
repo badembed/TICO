@@ -13,6 +13,7 @@
 # limitations under the License.
 
 import json
+from dataclasses import fields
 from pathlib import Path
 from typing import Any, Mapping
 
@@ -29,6 +30,10 @@ from tico.quantization.recipes.data.dataset_config import (
     DEFAULT_CALIBRATION_SEED,
     normalize_mixed_dataset_config,
     validate_text_calibration_format,
+)
+from tico.quantization.recipes.export.gptq_checkpoint import (
+    load_gptq_checkpoint,
+    save_gptq_checkpoint,
 )
 from tico.quantization.recipes.stages.base import Stage
 from tico.quantization.recipes.utils import filter_dataclass_kwargs, stage_payload
@@ -291,8 +296,62 @@ class GPTQStage(Stage):
         total_samples = sum(int(entry["n_samples"]) for entry in normalized.values())
         return total_samples * int(seq_len)
 
+    @staticmethod
+    def _checkpoint(
+        stage_cfg: Mapping[str, Any], adapter: Any
+    ) -> tuple[str, Path] | None:
+        if "checkpoint" not in stage_cfg:
+            return None
+        options = stage_cfg["checkpoint"]
+        if not isinstance(options, Mapping) or set(options) != {"mode", "path"}:
+            raise ValueError("GPTQ checkpoint requires exactly mode and path")
+        mode, path = options["mode"], options["path"]
+        if mode not in ("save", "load"):
+            raise ValueError("GPTQ checkpoint mode must be save or load")
+        if (
+            not isinstance(path, str)
+            or not path.strip()
+            or "\x00" in path
+            or Path(path).is_dir()
+        ):
+            raise ValueError("GPTQ checkpoint path must be a nonempty file path")
+        if not callable(getattr(adapter, "gptq_checkpoint_contract", None)):
+            raise ValueError("Adapter does not support GPTQ checkpoints")
+        allowed = {"name", "enabled", "verbose", "checkpoint"}
+        if mode == "save":
+            if stage_cfg.get("groupsize", -1) != -1:
+                raise ValueError("GPTQ checkpoint v1 requires groupsize=-1")
+            if stage_cfg.get("variant", "default") != "default":
+                raise ValueError("GPTQ checkpoint v1 requires the default variant")
+            overrides = stage_cfg.get("weight_bits_overrides", {})
+            if not isinstance(overrides, Mapping) or any(
+                bits not in (4, 8)
+                for bits in (stage_cfg.get("weight_bits", 8), *overrides.values())
+            ):
+                raise ValueError("GPTQ checkpoint v1 supports W4/W8 weights only")
+            allowed.add("variant")
+            config_cls = adapter.get_gptq_config_class()
+            allowed.update(field.name for field in fields(config_cls))
+        extra = set(stage_cfg) - allowed
+        if extra:
+            raise ValueError(
+                f"Unsupported GPTQ checkpoint {mode} fields: {sorted(extra)}"
+            )
+        return mode, Path(path)
+
+    def requires_calibration_for(
+        self, stage_cfg: Mapping[str, Any], adapter: Any
+    ) -> bool:
+        checkpoint = self._checkpoint(stage_cfg, adapter)
+        return checkpoint is None or checkpoint[0] != "load"
+
     def run(self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> RecipeContext:
+        checkpoint = self._checkpoint(stage_cfg, ctx.adapter)
+        if checkpoint and checkpoint[0] == "load":
+            load_gptq_checkpoint(ctx, checkpoint[1])
+            return ctx
         payload = stage_payload(stage_cfg)
+        payload.pop("checkpoint", None)
 
         if self._is_smse_mode(payload):
             payload["sensitivity"] = self._resolve_sensitivity(ctx, payload)
@@ -363,4 +422,15 @@ class GPTQStage(Stage):
         )
 
         ctx.model = convert(q_model, inplace=True)
+        if checkpoint:
+            provenance = json.loads(
+                self._calibration_dataset_spec(
+                    ctx.cfg.get("calibration", {}), ctx.cfg.get("runtime", {})
+                )
+            )
+            calibration = ctx.cfg.get("calibration", {})
+            for key in ("resolved_sources", "transductive", "unverified"):
+                if key in calibration:
+                    provenance[key] = calibration[key]
+            save_gptq_checkpoint(ctx, checkpoint[1], gptq_config, provenance)
         return ctx
