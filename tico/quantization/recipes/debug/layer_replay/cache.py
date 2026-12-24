@@ -16,6 +16,7 @@
 
 import hashlib
 import json
+from collections.abc import Mapping
 from contextlib import ExitStack
 from pathlib import Path
 from typing import Any
@@ -53,7 +54,7 @@ def input_id(inputs):
     def record(value):
         if isinstance(value, torch.Tensor):
             return tensor_record(value)
-        if isinstance(value, dict):
+        if isinstance(value, Mapping):
             return {k: record(v) for k, v in value.items()}
         if isinstance(value, (tuple, list)):
             return [record(v) for v in value]

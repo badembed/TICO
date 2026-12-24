@@ -30,7 +30,7 @@ import torch
 import yaml
 from tico.quantization import calibrate, convert, prepare
 from tico.quantization.config import affine, PTQConfig
-from tico.quantization.recipes.debug.layer_replay.cache import CalibrationCache
+from tico.quantization.recipes.debug.layer_replay.cache import CalibrationCache, input_id
 from tico.quantization.recipes.debug.layer_replay.evaluation import observer_record
 from tico.quantization.recipes.debug.layer_replay.observers import (
     installed,
@@ -370,6 +370,17 @@ class _ReplayFixture(unittest.TestCase):
 
 @unittest.skipUnless(fixture._has_gemma4(), "Gemma4 requires compatible transformers")
 class TestObserverReplayIntegration(_ReplayFixture):
+    def test_processor_mapping_preserves_mixed_input_identity(self):
+        from transformers.feature_extraction_utils import BatchFeature
+
+        expected = input_id(self.inputs)
+        self.inputs[1] = BatchFeature(data=self.inputs[1])
+        self.options["candidates"] = self.options["candidates"][:1]
+        result = run_observer_replay(self.cfg, self.root / "mixed")
+        self.assertEqual(result["identity"]["inputs"], expected)
+        self.inputs[1]["pixel_values"].add_(1)
+        self.assertNotEqual(input_id(self.inputs), expected)
+
     def test_inspector_all_candidates_agree_with_full_ptq(self):
         from tico.quantization.examples import inspector
 
