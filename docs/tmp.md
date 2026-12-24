@@ -67,3 +67,27 @@ After the model is fully quantized, we calculate PPL on the WikiText-2 test data
 
 Both inference runs use the same quantized weights and the same test dataset. Only the activation rounding method changes.
 By comparing the two PPL values, we can estimate how much the rounding mismatch between calibration and inference affects model accuracy. 
+
+-------------------------------------------
+
+```
+--calibration_rounding half_to_even
+
+Calculating perplexities …
+Wikitext-2 activation rounding: half_to_even
+PPL half_to_even: 22.83082581
+Wikitext-2 activation rounding: half_away_from_zero
+PPL half_away_from_zero: 23.18802452
+PPL delta (away - even): +0.35719872 (+1.564546%)
+
+------------------------------------------------------------
+
+--calibration_rounding half_away_from_zero
+
+Calculating perplexities …
+Wikitext-2 activation rounding: half_to_even
+PPL half_to_even: 22.91050720
+Wikitext-2 activation rounding: half_away_from_zero
+PPL half_away_from_zero: 23.18665886
+PPL delta (away - even): +0.27615166 (+1.205349%)
+```
