@@ -393,7 +393,8 @@ def _requires_calibration_inputs(
 class QuantizationRunner:
     """Pipeline runner for model-family adapters and algorithm stages."""
 
-    def run(self, cfg: dict[str, Any]) -> RecipeContext:
+    def prepare_context(self, cfg: dict[str, Any]) -> RecipeContext:
+        """Run recipe preflight and load the model and required inputs."""
         model_cfg = cfg.get("model", {})
         if "family" not in model_cfg:
             raise KeyError("Recipe config requires model.family.")
@@ -428,6 +429,11 @@ class QuantizationRunner:
             )
             ctx.calibration_inputs = []
 
+        return ctx
+
+    def run(self, cfg: dict[str, Any]) -> RecipeContext:
+        ctx = self.prepare_context(cfg)
+        adapter = ctx.adapter
         print("=== Running quantization pipeline ===")
         for stage_cfg in cfg.get("pipeline", []):
             if not stage_cfg.get("enabled", True):

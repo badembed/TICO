@@ -9,6 +9,47 @@ The purpose of this package is to avoid accumulating one-off debug scripts under
 See the [CLI examples](../../examples/README.md#inspect--debug) for command entry
 points and the [recipe developer guide](../README.md) for package responsibilities.
 
+## Observer replay
+
+Prepare the [Gemma4 recipe](../../examples/configs/README.md#gemma4-observer-replay)
+and run from the repository root with a fresh output directory.
+
+```bash
+python -m tico.quantization.examples.inspector --mode observer-replay \
+  --config replay.yaml --output-dir ./out/replay
+```
+
+The inspector runs dataset preflight, restores W0 and prepares ordinary PTQ.
+It records owned CPU copies of the Linear inputs during the first CALIB pass,
+including prefill and every connected decode call. Each candidate calibrates
+only local Linear copies with the imported weight grids. Baseline and candidates
+each run the configured full-model evaluation. The inspector restores the original
+observers after each evaluation and skips recipe export.
+
+- Budget activation bytes as positions including padding and decode times
+  input width times element size, summed across the selected layers.
+  The limit covers tensor payloads. Allow extra space for model state,
+  observers, serialization and evaluation. Overflow fails without truncation.
+  Grouping repeats baseline calibration once per group.
+- Disk mode writes one part per call and a frozen baseline, then publishes
+  the manifest. Keep these data private. Load only trusted caches alongside
+  the original W0. The loader checks code, baseline policy, calibration
+  inputs and order, decode, target and part digests. Candidate lists can change.
+- `verify_full_ptq` defaults to an empty list. Each named candidate adds an
+  independent W0 load, full PTQ and evaluation. Exact checks cover frozen state,
+  locked grids, request IDs, Linear and MLP outputs, logits and metrics.
+  Tracing for verification adds evaluation overhead.
+- Read `results.json` only when `status` is `complete`. It records group costs,
+  policies, tensor digests, request and dataset information, cumulative process
+  memory peaks, replay and evaluation times and separate verification costs.
+  `control` indicates an unchanged site. Compare the same task in `results.csv`.
+- For a permanent checkpoint replace the entire PTQ pipeline entry in a copy
+  of the recipe with the contents of the chosen candidate's YAML. Remove
+  `observer_replay`, disable evaluation, enable checkpoint export and run
+  `python -m tico.quantization.examples.quantize --config winner.yaml`.
+  Evaluate the saved checkpoint on reserved test documents using the
+  [Gemma4 workflow](../../examples/README.md#gemma4-e2be4b-flow).
+
 ## Debug workflows
 
 | Task | Guide |

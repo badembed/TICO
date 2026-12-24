@@ -13,7 +13,7 @@
 # limitations under the License.
 
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Any, Callable, Mapping, Sequence
 
 import torch
 import tqdm
@@ -581,19 +581,30 @@ class Gemma4Adapter(ModelAdapter):
             for batch in iterator:
                 model(**move_to_device(dict(batch), ctx.device))
 
+    def replay_decode_steps(
+        self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]
+    ) -> int:
+        return self._ptq_decode_calibration_steps(ctx, stage_cfg)
+
     def calibrate_prepared_model(
         self,
         ctx: RecipeContext,
         prepared_model: torch.nn.Module,
         stage_cfg: Mapping[str, Any],
+        *,
+        on_forward: Callable[[int, int, int | None], None] | None = None,
     ) -> CalibrationReport:
         """Collect PTQ statistics, replaying each connected prefill/decode sample."""
         decode_steps = self._ptq_decode_calibration_steps(ctx, stage_cfg)
         prepared_model.eval()
         iterator = None
 
+        pass_index = request = -1
+
         def data_factory():
-            nonlocal iterator
+            nonlocal iterator, pass_index, request
+            pass_index += 1
+            request = -1
             if iterator is not None:
                 iterator.close()
             iterator = tqdm.tqdm(
@@ -604,6 +615,10 @@ class Gemma4Adapter(ModelAdapter):
             return iter(iterator)
 
         def forward_fn(prepared, batch):
+            nonlocal request
+            request += 1
+            if on_forward is not None:
+                on_forward(pass_index, request, None)
             run_batch(prepared, move_to_device(dict(batch), ctx.device))
 
         def run_batch(prepared, batch):
@@ -636,6 +651,8 @@ class Gemma4Adapter(ModelAdapter):
                 for key in ("mm_token_type_ids", "token_type_ids"):
                     if inputs.get(key) is not None:
                         decode_inputs[key] = torch.zeros_like(inputs[key][:, :1])
+                if on_forward is not None:
+                    on_forward(pass_index, request, step)
                 outputs = prepared(**decode_inputs)
                 cache = self._calibration_cache(outputs, prefill_length + step + 1)
                 next_ids = outputs.logits[:, -1].argmax(-1, keepdim=True)
@@ -849,6 +866,7 @@ class Gemma4Adapter(ModelAdapter):
                 if ppl_mode == "chat-prefix"
                 else evaluate_vlm_text_ppl
             )
+            options = ctx.artifacts.get("ppl_options", {})
             ppl_value = eval_fn(
                 model=ctx.model,
                 processor=ctx.processor,
@@ -860,7 +878,9 @@ class Gemma4Adapter(ModelAdapter):
                     ppl_cfg, evaluation_max_seq_len=max_seq_len
                 ),
                 show_progress=show_progress,
+                **options,
             )
+            ctx.artifacts["ppl"] = float(ppl_value)
             print(
                 f"\nPPL[{ppl_mode}]"
                 f"({ppl_cfg.get('dataset', 'wikitext2')}): {ppl_value:.2f}"

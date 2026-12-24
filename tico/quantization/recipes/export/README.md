@@ -145,6 +145,10 @@ selects an intermediate file written by `gptq_checkpoint.py` after GPTQ convert
 and before PTQ prepare. Use the final frozen `quantized_model.pt` with
 `evaluate --checkpoint`. The intermediate file contains no activation grids.
 
+[Observer replay](../debug/README.md#observer-replay) can reuse this file.
+Keep W0 separate from the inspector cache, which stores CALIB inputs and frozen
+WrapQ state. Rebuild the selected PTQ recipe from W0 to export a checkpoint.
+
 Version 1 (`tico.gptq`) stores the complete floating-point state dictionary,
 shared storage aliases, quantized Linear paths and weight shapes, and unsigned
 W4/W8 grids indexed by `fp_name`. Each grid keeps scalar maxq, perchannel flag,

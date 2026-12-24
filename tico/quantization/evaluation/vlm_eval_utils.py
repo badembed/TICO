@@ -1462,6 +1462,8 @@ def evaluate_ppl(
     stride: int = 512,
     max_seq_len: Optional[int] = None,
     show_progress: bool = True,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     """
     Evaluate perplexity on a text dataset.
@@ -1497,6 +1499,8 @@ def evaluate_ppl(
         max_length=max_seq_len,
         stride=stride,
         show_progress=show_progress,
+        **({"statistics": statistics} if statistics is not None else {}),
+        **({"max_windows": max_windows} if max_windows is not None else {}),
     )
     return ppl
 
@@ -1509,6 +1513,8 @@ def evaluate_ppl_chat_prefix(
     stride: int,
     max_seq_len: int,
     show_progress: bool = True,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     """
     Evaluate conditional perplexity on a text dataset using chat-prefix.
@@ -1545,6 +1551,8 @@ def evaluate_ppl_chat_prefix(
         stride=stride,
         max_seq_len=max_seq_len,
         show_progress=show_progress,
+        **({"statistics": statistics} if statistics is not None else {}),
+        **({"max_windows": max_windows} if max_windows is not None else {}),
     )
 
     return ppl

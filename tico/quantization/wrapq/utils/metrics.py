@@ -45,6 +45,8 @@ def perplexity(
     stride: int = 512,
     ignore_index: int | None = -100,
     show_progress: bool = True,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     """
     Compute perplexity (PPL) using a "strided sliding-window"
@@ -130,6 +132,10 @@ def perplexity(
     ), f"stride ({stride}) must be in [1, max_length ({max_length})]"
 
     seq_len = input_ids_full.size(1)
+    if max_windows is not None:
+        if type(max_windows) is not int or max_windows < 1:
+            raise ValueError("max_windows must be a positive integer")
+        seq_len = min(seq_len, max_length + (max_windows - 1) * stride)
     nll_sum = 0.0
     n_tokens = 0
     prev_end = 0
@@ -179,6 +185,10 @@ def perplexity(
     assert isinstance(avg_nll, torch.Tensor)
     ppl = torch.exp(avg_nll.float())
 
+    if statistics is not None:
+        statistics.update(
+            nll_sum=nll_sum, scored_tokens=n_tokens, mean_nll=nll_sum / n_tokens
+        )
     return ppl.item()
 
 
@@ -246,6 +256,8 @@ def perplexity_chat_prefix(
     max_seq_len: int = 2048,
     device: torch.device | str | None = None,
     show_progress: bool = True,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     """
     Compute sliding-window causal PPL for raw text on Gemma4 IT models.
@@ -401,6 +413,10 @@ def perplexity_chat_prefix(
     model.eval()
 
     sequence_length = input_ids.shape[1]
+    if max_windows is not None:
+        if type(max_windows) is not int or max_windows < 1:
+            raise ValueError("max_windows must be a positive integer")
+        sequence_length = min(sequence_length, window_size + (max_windows - 1) * stride)
     previous_end = 0
 
     total_nll = torch.zeros((), dtype=torch.float64, device=device)
@@ -487,4 +503,11 @@ def perplexity_chat_prefix(
     mean_nll = (total_nll / total_target_tokens).item()
     ppl = math.exp(mean_nll)
 
+    if statistics is not None:
+        statistics.update(
+            nll_sum=total_nll.item(),
+            scored_tokens=total_target_tokens,
+            mean_nll=mean_nll,
+            prefix_tokens=prefix_len,
+        )
     return ppl

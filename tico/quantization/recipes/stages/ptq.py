@@ -142,9 +142,8 @@ class PTQStage(Stage):
     name = "ptq"
     requires_calibration_inputs = True
 
-    def run(self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> RecipeContext:
-        print("Wrapping model with PTQ wrappers …")
-        reuse_gptq_qparams = _reuse_gptq_qparams(stage_cfg)
+    @staticmethod
+    def build_config(ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> PTQConfig:
         ptq_config = ctx.adapter.build_ptq_config(ctx, stage_cfg)
         # Collect the exact paths applied by recipe overrides only when they
         # will be printed, so the diagnostic reuses the single policy
@@ -167,7 +166,13 @@ class PTQStage(Stage):
                 tuple(sorted(applied_override_paths)),
             )
 
-        q_model = prepare(ctx.require_model(), ptq_config)
+        return ptq_config
+
+    def prepare_model(self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]):
+        """Prepare the complete tree and finish the GPTQ handoff before capture."""
+        print("Wrapping model with PTQ wrappers …")
+        reuse_gptq_qparams = _reuse_gptq_qparams(stage_cfg)
+        q_model = prepare(ctx.require_model(), self.build_config(ctx, stage_cfg))
 
         _, quantizers = find_gptq_quantizers(q_model)
 
@@ -216,6 +221,10 @@ class PTQStage(Stage):
                 "PTQ weight observer(s)."
             )
 
+        return q_model
+
+    def run(self, ctx: RecipeContext, stage_cfg: Mapping[str, Any]) -> RecipeContext:
+        q_model = self.prepare_model(ctx, stage_cfg)
         ctx.adapter.calibrate_prepared_model(ctx, q_model, stage_cfg)
 
         ctx.model = convert(q_model)

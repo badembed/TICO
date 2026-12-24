@@ -458,6 +458,8 @@ def evaluate_vlm_text_ppl(
     stride: int,
     max_seq_len: int,
     show_progress: bool,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     dataset, _ = get_dataset(dataset_name, role=EVALUATION_ROLE, split=split, n=-1)
     return float(
@@ -469,6 +471,8 @@ def evaluate_vlm_text_ppl(
             stride=stride,
             max_seq_len=max_seq_len,
             show_progress=show_progress,
+            **({"statistics": statistics} if statistics is not None else {}),
+            **({"max_windows": max_windows} if max_windows is not None else {}),
         )
     )
 
@@ -483,6 +487,8 @@ def evaluate_vlm_text_ppl_chat_prefix(
     stride: int,
     max_seq_len: int,
     show_progress: bool = True,
+    statistics: dict[str, float | int] | None = None,
+    max_windows: int | None = None,
 ) -> float:
     """Evaluate conditional perplexity using chat-prefix protocol.
 
@@ -517,5 +523,7 @@ def evaluate_vlm_text_ppl_chat_prefix(
             stride=stride,
             max_seq_len=max_seq_len,
             show_progress=show_progress,
+            **({"statistics": statistics} if statistics is not None else {}),
+            **({"max_windows": max_windows} if max_windows is not None else {}),
         )
     )

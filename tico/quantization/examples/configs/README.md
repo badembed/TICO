@@ -804,6 +804,68 @@ to lock all saved grids. Explicit `false` recalculates weight grids from the
 restored weights. PTQ can use different samples under the same preprocessing
 contract. See the [format and compatibility checks](../../recipes/export/README.md#post-gptq-state).
 
+### Gemma4 observer replay
+
+Copy the [PLE preset](gemma4_quantize_ple8.yaml) to `replay.yaml`. Replace its
+first pipeline entry with `{name: gptq, checkpoint: {mode: load, path: ./out/gemma4/w0.pt}}`
+after [saving W0](#gemma4-gptq-checkpoint). Keep the PTQ stage with locked
+grids and the calibration settings, including eight decode steps. Replace
+`evaluation` and add the top-level inspector section below.
+
+```yaml
+evaluation:
+  enabled: true
+  selected_tasks: [ppl, cached_nll]
+  max_seq_len: 2048
+  ppl: {dataset: wikitext2, split: validation, mode: chat-prefix, max_seq_len: 512, stride: 128}
+  cached_nll:
+    dataset: wikitext2
+    split: validation
+    mode: chat-prefix
+    prefix_tokens: 128
+    target_tokens: 16
+    n_chunks: 2
+
+observer_replay:
+  target:
+    component: text
+    layers: [15]
+    modules: [mlp.down_proj]
+    observers: [act_in]
+  cache:
+    storage: cpu
+    max_bytes: 4294967296
+  candidates:
+    - name: minmax
+      spec: {kind: affine, dtype: int16, observer: minmax}
+    - name: grid
+      spec: {kind: affine, dtype: int16, observer: mse}
+    - name: dataset_grid
+      spec: {kind: affine, dtype: int16, observer: dataset_mse}
+    - name: octav
+      spec: {kind: affine, dtype: int16, observer: mse_octav}
+    - name: matmul
+      spec: {kind: affine, dtype: int16, observer: mse_matmul}
+    - name: mx8
+      spec: {kind: mx, elem_format: int8, axis: -1, round: nearest}
+  max_windows: 2
+  verify_full_ptq: []
+```
+
+Choose explicit unique layer indices and candidate names. Only independent
+text `mlp.down_proj.act_in` sites are supported. An effective override conflict
+stops the run. MX uses dynamic INT8 blocks of 32 along the last axis.
+`max_windows` limits PPL windows after tokenization. Omit it for all windows.
+Use `cached_nll.n_chunks` for cached scoring. Keep calibration, selection
+and final evaluation documents disjoint.
+
+Size `max_bytes` for the actual calibration set. The example budget can be too
+small for the full preset. A CPU cache accepts optional `group_size` in layers.
+For a persistent cache replace the cache mapping with
+`{storage: disk, mode: save, path: ./out/calib, max_bytes: 42949672960}`.
+Use a new directory, then set `mode: load` to reuse it. See the
+[replay workflow](../../recipes/debug/README.md#observer-replay) for costs and outputs.
+
 ### GPTQ SMSE sensitivity
 
 When GPTQ uses sensitivity-aware MSE, set `pipeline.<index>.mse: smse` and
