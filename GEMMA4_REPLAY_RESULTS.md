@@ -12,7 +12,8 @@ Keep INT16 for the best measured quality on Laghu. If the input to the MLP
 down projection must use eight bits, MXINT8 is the strongest option tested.
 It raised PPL by 0.076% on the tuned checkpoint. It needs dynamic block
 scales. A static INT8 observer has different runtime requirements.
-For static INT8 on Laghu, asymmetric MSE had the lowest validation loss.
+Among uniform static INT8 policies on Laghu, asymmetric MSE had the
+lowest validation loss.
 Asymmetric OCTAV was close and took about 2 s to calibrate versus 69 s
 for asymmetric MSE across all 28 target sites in this run.
 
@@ -31,6 +32,14 @@ supports dynamic scales. In the [extended search](#extended-search-on-the-two-tu
 the per-channel variants lost quality on both models with this calibration
 budget. The [ranking comparison](#can-we-shortlist-static-int8-policies-cheaply)
 shows which low-cost metrics found the strongest static candidates.
+
+The [per-layer follow-up](#per-layer-follow-up) reduced test PPL by
+**0.76% on Laghu** and **0.26% on Udgam** compared with the best uniform
+static INT8 settings from validation. The Udgam interval includes zero.
+Allowing MXINT8 at one quarter of the sites gave larger reductions of
+**2.67% and 1.13%**, respectively, against the same static controls.
+The [paired comparisons](#per-layer-test-results) separate the two effects.
+The budget counts layers. It does not measure the cost of dynamic scaling.
 
 ## Held-out results
 
@@ -372,3 +381,206 @@ on the test split. Deduplicate articles in input order, shuffle with
 tokens. Exclude any previously scored validation articles. Score each
 article separately with a fresh state, raw tokenizer output, no chat
 prefix, and no KV cache.
+
+## Per-layer follow-up
+
+The earlier search used one observer for every layer. This study lets
+each layer choose its own observer for `mlp.down_proj.act_in`. We keep
+the same tuned W4 checkpoints, calibration inputs and other PTQ settings.
+
+We compare three deployment options on both models.
+
+- Static INT8 at every site, with the best uniform static policy as control.
+- A limited number of dynamic MXINT8 sites, with static INT8 elsewhere.
+- Unrestricted eight-bit selection, with uniform MXINT8 as control.
+
+The search includes 18 static INT8 policies and MXINT8 at each of the
+28 Laghu and 20 Udgam sites. Local scores propose combinations. We use
+whole-model validation loss to compare combinations before scoring the
+selected recipes on the same 24 test articles as the earlier study.
+We score all 912 individual layer and policy pairs. The full model
+search evaluates a subset of possible assignments.
+
+### Protocol and controls
+
+Both caches restored with zero calibration forwards. The frozen W4
+checkpoints contain 196 locked grids for Laghu and 140 for Udgam.
+We calibrate the 19 options from cached training inputs and check
+their grid fingerprints against the earlier uniform-policy runs.
+
+| Uniform policy | Laghu test PPL | Udgam test PPL |
+| --- | ---: | ---: |
+| Best static INT8 from validation | 18.2968 | 17.6995 |
+| Dynamic MXINT8 | 17.5718 | 17.4180 |
+| Original INT16 activation setting on tuned W4 | 17.5584 | 17.4118 |
+
+The static control uses asymmetric MSE on Laghu and symmetric OCTAV on
+Udgam. We ran full PTQ for the missing Laghu control and verified the
+eight development losses against replay. The other controls use the full
+PTQ results from the earlier study.
+
+We use eight additional validation articles of 256 tokens each for
+local scores. We use the original eight development articles to rank
+assignments and 12 more validation articles to compare the two best
+distinct grids in each group. Test results do not enter selection.
+The MXINT8 budget is seven layers on Laghu and five on Udgam. The
+placement control uses zero-based layers 2, 6, 10 and so on, with
+the same static policy on the other sites.
+
+### How we choose a policy per layer
+
+For each layer we change only the input quantizer of the down projection
+and replay its MLP on fixed inputs. We compare several local selection
+rules to account for different sources of error.
+
+- **NMSE** compares the MLP output with the tuned W4 model on W4 inputs.
+  The reference either uses INT16 or disables fake quantization at that site.
+- **Absolute gradient** weights squared output errors by the absolute
+  gradient of the language loss.
+- **VJP** projects the error of each layer onto four sampled loss
+  gradients and averages the squared projections. The diagonal variant
+  squares individual terms before summing, so opposite signs cannot cancel.
+
+The gradient rules use native FP inputs and gradients. We compare the
+candidate with either native FP output or W4 output with INT16 activations
+on the same input. Using W4 as the reference isolates the activation
+change from the weight error. We also try retaining the uniform policy
+where a local gain is below 15%. We score each distinct proposed grid on the full model.
+For limited MXINT8 we start from the selected static assignment and rank
+sites by how much their local error drops with MXINT8.
+
+In an early Laghu check with the ten per-tensor static policies, NMSE
+ranked layers 12, 7 and 2 first for MXINT8. The diagonal gradient score
+ranked 23, 24 and 1 first. This is a local prediction. The final placement
+uses validation PPL measured with all selected layers active together.
+
+### Laghu validation
+
+Changing the static observer at every site where local NMSE improved
+gave 18.4479 PPL, slightly above the uniform 18.4313. With a 15% local
+improvement threshold the search changed only seven layers. Development
+PPL fell to **18.2582**. The second validation set confirmed the direction
+with **20.7346** versus 20.9679. The other static finalist, selected by
+absolute gradients against native FP outputs, scored 20.7947.
+
+| Laghu layers | Selected static INT8 observer |
+| --- | --- |
+| 2 | Symmetric MSE |
+| 19, 20, 22, 24 | Asymmetric OCTAV |
+| 21 | Symmetric OCTAV |
+| 27 | Symmetric MatMul MSE |
+| Remaining 21 layers | Asymmetric MSE |
+
+All selected static grids are per tensor. With seven MXINT8 sites the
+VJP rule scored 17.9935 on the development set, the diagonal rule
+18.0107, absolute gradients 18.0164 and NMSE 18.1623. We use the
+separate 12-article check to choose between the two leading placements.
+
+The second validation set picked the diagonal rule. It placed MXINT8
+at **1, 21, 22, 23, 24, 25 and 26**. It scored 20.3407 versus 20.3713
+for VJP and 20.6077 for the evenly spaced control. The mixed proposal
+without a budget used MXINT8 at 24 sites. Its development PPL was
+17.7891 compared with 17.7424 for all 28 sites using MXINT8.
+
+### Udgam validation
+
+The selected static assignment used absolute gradient weights
+and the W4 reference. It scored **18.2465** on development versus 18.2610
+for uniform symmetric OCTAV. The direction reversed on the next 12 articles.
+The mixed policy scored **20.1232** and uniform OCTAV scored 20.0654.
+The per-tensor-only finalist scored 20.1920. We kept the mixed finalist
+for the test comparison even though the uniform control won this check.
+
+| Udgam layers | Selected static INT8 observer |
+| --- | --- |
+| 0 | Symmetric per-channel MinMax |
+| 1 | Asymmetric MSE |
+| 2, 5, 6, 9 | Symmetric dataset MSE |
+| 3, 4, 7, 10, 11, 12, 14 | Symmetric OCTAV |
+| 8, 13, 15, 16, 17, 18 | Asymmetric OCTAV |
+| 19 | Symmetric MatMul MSE |
+
+All grids except layer 0 are per tensor. The diagonal and VJP rules
+both placed MXINT8 on **layers 15 through 19**. This scored 18.1994 on
+development and 19.9862 on confirmation. NMSE scored 18.2260 and 20.0096.
+The evenly spaced control scored 18.2665 and 20.0539.
+
+### Placement control
+
+We added a control after seeing the Laghu results and the Udgam static
+validation scores. We kept the selected MXINT8 sites and used the original
+uniform static observer everywhere else. This measures how much the
+per-layer static choices contribute when MXINT8 is already available
+on one quarter of the sites. This comparison is exploratory.
+
+### Per-layer test results
+
+All runs below use full PTQ and the same 12,264 test predictions.
+Lower PPL is better. The mixed row is the best validation finalist
+that uses both static and dynamic sites without a budget.
+
+| Assignment | Laghu PPL | Udgam PPL |
+| --- | ---: | ---: |
+| Uniform static INT8 | 18.2968 | 17.6995 |
+| Per-layer static INT8 | 18.1582 | 17.6536 |
+| 25% MXINT8, selected | 17.8079 | 17.4991 |
+| 25% MXINT8, selected with uniform static elsewhere | 17.8955 | 17.5148 |
+| 25% MXINT8, evenly spaced | 17.9963 | 17.6042 |
+| Mixed, no MXINT8 limit | 17.6245 | 17.4230 |
+| All MXINT8 | 17.5718 | 17.4180 |
+| All INT16 at target sites | 17.5584 | 17.4118 |
+
+Each change below compares the first assignment with the second.
+A negative change favors the first. A win means lower article NLL.
+We resampled 24 article pairs 10,000 times with seed 711. The intervals
+do not cover variation in model checkpoints, calibration or selection.
+
+| Comparison | Model | PPL change | 95% interval | Wins |
+| --- | --- | ---: | ---: | ---: |
+| Per-layer vs uniform static | Laghu | -0.758% | -1.145% to -0.355% | 16/24 |
+| Per-layer vs uniform static | Udgam | -0.259% | -0.635% to +0.092% | 14/24 |
+| Selected 25% vs uniform static | Laghu | -2.672% | -3.120% to -2.186% | 23/24 |
+| Selected 25% vs uniform static | Udgam | -1.132% | -1.575% to -0.693% | 20/24 |
+| Selected 25% vs per-layer static | Laghu | -1.929% | -2.278% to -1.601% | 24/24 |
+| Selected 25% vs per-layer static | Udgam | -0.875% | -1.171% to -0.576% | 20/24 |
+| Selected vs evenly spaced 25% | Laghu | -1.047% | -1.420% to -0.678% | 21/24 |
+| Selected vs evenly spaced 25% | Udgam | -0.597% | -0.888% to -0.305% | 18/24 |
+| Per-layer vs uniform static at fixed MXINT8 sites | Laghu | -0.489% | -0.730% to -0.269% | 19/24 |
+| Per-layer vs uniform static at fixed MXINT8 sites | Udgam | -0.090% | -0.234% to +0.047% | 16/24 |
+| MXINT8 placement alone vs uniform static | Laghu | -2.193% | -2.621% to -1.744% | 23/24 |
+| MXINT8 placement alone vs uniform static | Udgam | -1.043% | -1.451% to -0.651% | 20/24 |
+| Selected 25% vs all MXINT8 | Laghu | +1.344% | +0.945% to +1.723% | 2/24 |
+| Selected 25% vs all MXINT8 | Udgam | +0.466% | +0.157% to +0.824% | 9/24 |
+| Unrestricted mix vs all MXINT8 | Laghu | +0.300% | +0.155% to +0.449% | 4/24 |
+| Unrestricted mix vs all MXINT8 | Udgam | +0.029% | +0.012% to +0.046% | 5/24 |
+
+### What to use
+
+- For static INT8 on Laghu, keep asymmetric MSE by default and use
+  the seven changes listed above. On Udgam, uniform symmetric OCTAV
+  remains a reasonable default. The static gain varied across samples
+  and the test interval includes zero.
+- When only one quarter of the sites can use MXINT8, use the selected
+  locations. The diagonal score picked the better placement on both
+  models. Most of the measured gain came from changing these sites.
+  On Udgam, using symmetric OCTAV at the other 15 sites gave nearly
+  the same test PPL as tuning those sites separately.
+- For the lowest observed eight-bit PPL, use MXINT8 at all target sites.
+  The unrestricted mixed assignment used 24 dynamic sites on Laghu and
+  19 on Udgam. Neither beat uniform MXINT8. INT16 still has the lowest
+  measured PPL among the test settings on both models.
+
+The local study scripts use TICO commit `cb14d4b1` and its existing replay
+helpers. Including controls, the search checked 19 distinct full-model
+grids on Laghu and 23 on Udgam. Five assignments per model went through
+independent full PTQ. In all ten checks, the locked weight fingerprint,
+activation grids, development logit hashes and per-article losses matched
+replay exactly. This verifies these PyTorch runs only. We have no target
+device speed or memory measurements.
+
+The local per-layer archive contains `per-layer/README.md` with the run
+commands, `layers.csv` with the assignments, `metrics.csv` with the local
+scores and `comparison.html` with the results. Each model directory has
+the tested YAML recipes. They require the corresponding W4 checkpoint.
+The final YAML presets score the full test split. The Python scripts
+reproduce the 24-article subset used here.
