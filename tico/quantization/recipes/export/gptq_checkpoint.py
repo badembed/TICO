@@ -218,6 +218,9 @@ def save_gptq_checkpoint(
         for f in fields(config)
         if f.name not in {"sensitivity", "sample_weights"}
     }
+    # Preserve existing W0 identifiers for recipes without a search.
+    if params.get("weight_replay") is None:
+        params.pop("weight_replay", None)
     if params.get("cache_dtype") is not None:
         params["cache_dtype"] = str(params["cache_dtype"])
     identity = _identity(ctx)

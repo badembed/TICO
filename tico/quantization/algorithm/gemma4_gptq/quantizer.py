@@ -41,6 +41,7 @@ from tico.quantization.algorithm.gemma4_gptq.utils import (
     should_quantize_text_stage,
     should_quantize_vision_stage,
 )
+from tico.quantization.algorithm.gemma4_gptq.weight_replay import replay_linear
 from tico.quantization.algorithm.gptq.utils import resolve_weight_bits
 from tico.quantization.config.gemma4_gptq import Gemma4GPTQConfig
 from tico.quantization.quantizer import BaseQuantizer
@@ -95,6 +96,8 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
 
         self._orig_model_forward: Optional[Callable[..., Any]] = None
         self._quantizers: dict[str, Any] = {}
+        self.weight_replay_results: dict[str, Any] = {}
+        self._replay_targets: set[str] = set()
 
         # Separate caches for vision batches (batches with pixel_values)
         # This is needed because vision batches have different kwargs than
@@ -102,6 +105,31 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
         self._vision_cache_args: list[list[Any]] = []
         self._vision_cache_kwargs: dict[str, list[Any]] = {}
         self._num_vision_batches: int = 0
+
+    def _resolve_replay_targets(
+        self, model: nn.Module, names: dict[nn.Module, str], config: Gemma4GPTQConfig
+    ) -> set[str]:
+        options = config.weight_replay
+        assert options is not None
+        if options.get("holdout_batches", 0) >= self.num_batches:
+            raise ValueError("Weight replay needs at least one GPTQ fit batch")
+        targets = set()
+        for layer in resolve_gemma4_text_components(model, config).text_layers:
+            for local, module in get_quantizable_layers(layer).items():
+                name = names[module]
+                if (
+                    isinstance(module, nn.Linear)
+                    and self._resolve_weight_bits(
+                        config, full_module_name=name, local_module_name=local
+                    )
+                    == 4
+                ):
+                    targets.add(name)
+        if not targets:
+            raise ValueError("No W4 text Linear targets for weight replay")
+        if "selected" in options and targets != options["selected"].keys():
+            raise ValueError("Selected policies must match all W4 text Linear targets")
+        return targets
 
     def _resolve_weight_bits(
         self,
@@ -148,6 +176,9 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
             validate_gemma4_gptq_hooks,
         )
 
+        assert isinstance(self.config, Gemma4GPTQConfig)
+        if self.config.weight_replay is not None:
+            self.config.validate()
         validate_gemma4_gptq_hooks(model)
         install_gemma4_compact_vision(model)
         original_forward = model.forward
@@ -227,6 +258,10 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
         orig_use_cache = self._disable_model_cache(model)
         try:
             module_name = build_module_name_map(model)
+            if gptq_conf.weight_replay is not None:
+                self._replay_targets = self._resolve_replay_targets(
+                    model, module_name, gptq_conf
+                )
             components: Gemma4Components | Gemma4TextComponents
             if gptq_conf.quantize_vision:
                 components = resolve_gemma4_components(model, gptq_conf)
@@ -280,6 +315,8 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
                     module_name=module_name,
                     stage_desc="lm_head",
                 )
+            if self._replay_targets != self.weight_replay_results.keys():
+                raise RuntimeError("Incomplete W4 replay coverage")
         finally:
             self._restore_model_cache(model, orig_use_cache)
 
@@ -792,22 +829,35 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
             module_name=module_name,
         )
 
+        assert isinstance(self.config, Gemma4GPTQConfig)
+        holdout = (self.config.weight_replay or {}).get("holdout_batches", 0)
+        scores = {
+            key: GPTQ(module) if holdout else gptq_objs[key]
+            for key, module in subset.items()
+            if module_name.get(module) in self._replay_targets
+        }
+        # The hooks retain this dictionary. Redirect only W4 targets for
+        # trailing score batches, keeping all ordinary collectors untouched.
+        collectors = gptq_objs.copy()
         handles = []
         for local_name, submodule in subset.items():
             handles.append(
                 submodule.register_forward_hook(
-                    self._make_add_batch_hook(gptq_objs, local_name)
+                    self._make_add_batch_hook(collectors, local_name)
                 )
             )
-        assert isinstance(self.config, Gemma4GPTQConfig)
         try:
-            for args_batch, kwargs_batch in tqdm(
-                iter_cached_batches(cached_args, cached_kwargs, num_batches),
-                desc=f"[{stage_desc}] collecting",
-                leave=False,
-                unit="batch",
-                disable=not self.config.show_progress,
+            for index, (args_batch, kwargs_batch) in enumerate(
+                tqdm(
+                    iter_cached_batches(cached_args, cached_kwargs, num_batches),
+                    desc=f"[{stage_desc}] collecting",
+                    leave=False,
+                    unit="batch",
+                    disable=not self.config.show_progress,
+                )
             ):
+                if index == num_batches - holdout:
+                    collectors.update(scores)
                 args_batch = self._move_batch_to_stage_device(stage_module, args_batch)
                 # shared_kv_states is a mutable UserDict that must NOT be
                 # copied by move_tensor_tree.  Pop it out, move the rest,
@@ -829,6 +879,7 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
             subset=subset,
             module_name=module_name,
             stage_desc=stage_desc,
+            replay_scores=scores,
         )
 
     def _build_gptq_objects(
@@ -905,6 +956,7 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
         subset: dict[str, nn.Module],
         module_name: dict[nn.Module, str],
         stage_desc: str,
+        replay_scores: dict[str, GPTQ] | None = None,
     ) -> None:
         """
         Run GPTQ.fasterquant() for all submodules in a stage and store
@@ -918,15 +970,22 @@ class Gemma4GPTQQuantizer(BaseQuantizer):
                 print(f"[{stage_desc}] {local_name} -> Quantizing ...")
 
             gptq_obj = gptq_objs[local_name]
-            gptq_obj.fasterquant(
-                percdamp=gptq_conf.percdamp,
-                groupsize=gptq_conf.groupsize,
-                actorder=gptq_conf.actorder,
-                static_groups=gptq_conf.static_groups,
-                verbose=gptq_conf.verbose,
-            )
-
             full_name = module_name.get(submodule, local_name)
+            if replay_scores and local_name in replay_scores:
+                score = replay_scores.pop(local_name)
+                self.weight_replay_results[full_name] = replay_linear(
+                    gptq_obj, score, gptq_conf, full_name
+                )
+                if score is not gptq_obj:
+                    score.free()
+            else:
+                gptq_obj.fasterquant(
+                    percdamp=gptq_conf.percdamp,
+                    groupsize=gptq_conf.groupsize,
+                    actorder=gptq_conf.actorder,
+                    static_groups=gptq_conf.static_groups,
+                    verbose=gptq_conf.verbose,
+                )
             self._quantizers[full_name] = gptq_obj.quantizer
             gptq_obj.free()
 

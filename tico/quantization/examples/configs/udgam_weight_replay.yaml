@@ -1,0 +1,63 @@
+# Fixed W4 search on CPU. See weight_replay.md.
+extensions:
+  - tico.quantization.recipes.adapters.gemma4_text:register
+
+model:
+  family: gemma4
+  adapter: gemma4_text
+  name_or_path: udgamlabs/Udgam-384M-Base
+  revision: "8dd0567d9af442f1a8ae04f55b91c9b5ab1f2e0d"
+  trust_remote_code: false
+  hf_token: null
+  cache_dir: null
+
+runtime:
+  device: cpu
+  dtype: float32
+  seed: 42
+  show_progress: true
+
+calibration:
+  text_format: raw
+  datasets:
+    - dataset: wikitext2
+      split: train
+      n_samples: 32
+  seq_len: 256
+  decode_steps: 0
+
+model_args:
+  text:
+    ple_embedding_scale_fusion: false
+
+pipeline:
+  - name: gptq
+    enabled: true
+    weight_bits: 4
+    language_model_attr: model
+    text_layers_attr: model.layers
+    quantize_vision: false
+    quantize_vision_patch_embed: false
+    quantize_vision_blocks: false
+    quantize_vision_pooler: false
+    quantize_multimodal_embedder: false
+    percdamp: 0.1
+    mse: mse
+    actorder: true
+    groupsize: -1
+    weight_replay:
+      # Fit the first 24 batches. Score on eight other training batches.
+      holdout_batches: 8
+      min_improvement: 0.01
+      candidates:
+        - {percdamp: 0.03}
+        - {percdamp: 0.2}
+        - {actorder: false}
+        - {mse: null}
+        - {percdamp: 0.2, actorder: false}
+
+evaluation:
+  enabled: false
+
+export:
+  enabled: false

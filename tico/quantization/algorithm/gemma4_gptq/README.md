@@ -11,6 +11,10 @@ head. A dense `Gemma4ForCausalLM` can use `language_model_attr: model` and
 [Laghu-Base presets](../../examples/configs/laghu_replay.md) show this setup.
 With vision enabled, GPTQ still requires all configured vision modules.
 
+The optional [Weight Replay search](../../examples/configs/weight_replay.md)
+selects a W4 policy per text decoder Linear during this pass. The selected
+weights and grids follow the usual GPTQ checkpoint path.
+
 ### Why a separate implementation?
 
 The generic `gptq/` quantizer assumes a single stack of decoder layers

@@ -805,6 +805,12 @@ to lock all saved grids. Explicit `false` recalculates weight grids from the
 restored weights. PTQ can use different samples under the same preprocessing
 contract. See the [format and compatibility checks](../../recipes/export/README.md#post-gptq-state).
 
+### Gemma4 weight replay
+
+Use [fixed W4 Weight Replay](weight_replay.md) to choose damping, column
+ordering and grid fitting per decoder Linear during GPTQ. The guide includes
+Laghu and Udgam presets and the W0 handoff to PTQ.
+
 ### Gemma4 observer replay
 
 For ready-to-run presets, follow the [E2B and E4B replay guide](gemma4_replay.md).

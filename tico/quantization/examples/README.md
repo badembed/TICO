@@ -84,7 +84,7 @@ Summary:
 | `inspector.py` | Mode-dependent | Mode-dependent | Debug only | Debug only |
 
 `quantize.py`, `evaluate.py`, `export.py`, `compare_side_by_side.py` and the
-`trace`, `observer-replay` and `layer-replay` inspector modes load the optional top-level
+`trace`, [`weight-replay`](configs/weight_replay.md), `observer-replay` and `layer-replay` inspector modes load the optional top-level
 `extensions` list before resolving the adapter. They honor `model.adapter` for selecting a registered
 adapter variant. Other inspector smoke/static-runtime modes do not load
 extensions or resolve a recipe adapter. See the

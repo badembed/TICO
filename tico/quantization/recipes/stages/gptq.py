@@ -23,6 +23,7 @@ from tico.quantization import convert, prepare
 from tico.quantization.algorithm.gptq.utils import SensitivityCalibrator
 from tico.quantization.config.base import BaseConfig
 from tico.quantization.config.gptq import GPTQConfig, UniversalGPTQConfig
+from tico.quantization.public_interface import QUANTIZER_ATTRIBUTE_NAME
 from tico.quantization.recipes.context import RecipeContext
 from tico.quantization.recipes.data.dataset_config import (
     DEFAULT_CALIBRATION_DATASET,
@@ -411,6 +412,8 @@ class GPTQStage(Stage):
             from tico.quantization.recipes.adapters import resolve_gptq_config_class
 
             config_cls = resolve_gptq_config_class(ctx.adapter) or GPTQConfig
+        if "weight_replay" in payload and not hasattr(config_cls, "weight_replay"):
+            raise ValueError("This GPTQ variant does not support weight_replay")
         gptq_config = config_cls(**filter_dataclass_kwargs(config_cls, payload))
 
         print(f"Applying {gptq_config.name} …")
@@ -423,7 +426,14 @@ class GPTQStage(Stage):
             desc="GPTQ calibration",
         )
 
+        replay = (
+            getattr(q_model, QUANTIZER_ATTRIBUTE_NAME)
+            if payload.get("weight_replay") is not None
+            else None
+        )
         ctx.model = convert(q_model, inplace=True)
+        if replay is not None:
+            ctx.artifacts["weight_replay"] = replay.weight_replay_results
         if checkpoint:
             provenance = json.loads(
                 self._calibration_dataset_spec(

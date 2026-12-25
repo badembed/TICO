@@ -331,6 +331,111 @@ class TestGemma4GPTQConfigValidation(unittest.TestCase):
 
 
 # ---------------------------------------------------------------------------
+# Fixed W4 replay tests
+# ---------------------------------------------------------------------------
+
+
+class TestGemma4WeightReplay(unittest.TestCase):
+    def test_fixed_budget_and_policy_validation(self):
+        for invalid in (
+            {"weight_bits": 8},
+            {"groupsize": 16},
+            {"static_groups": True},
+            {"weight_bits_overrides": {"q_proj": 3}},
+            {"perchannel": False},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                _make_quantizer(
+                    weight_replay={"candidates": [{"actorder": False}]}, **invalid
+                ).config.validate()
+        for invalid in (
+            {"candidates": [{"weight_bits": 8}]},
+            {"candidates": [{"mse": "typo"}]},
+            {"candidates": [{"actorder": 1}]},
+            {"candidates": [{"percdamp": float("nan")}]},
+            {"candidates": [{"actorder": False}], "holdout_batches": -1},
+            {"candidates": [{"actorder": False}], "min_improvement": 1},
+            {"candidates": [{"actorder": False}, {"actorder": False}]},
+            {"selected": {"wrong": {"mse": None}}},
+        ):
+            with self.subTest(options=invalid), self.assertRaises(ValueError):
+                _make_quantizer(weight_replay=invalid).config.validate()
+
+    def test_replay_matches_independent_gptq_and_direct_output_error(self):
+        from copy import deepcopy
+
+        from tico.quantization.algorithm.gemma4_gptq.weight_replay import replay_linear
+
+        torch.manual_seed(42)
+        layer = nn.Linear(16, 8, bias=False)
+        fit, test = torch.randn(1, 32, 16), torch.randn(1, 10, 16)
+        config = Gemma4GPTQConfig(
+            weight_bits=4,
+            mse="mse",
+            weight_replay={
+                "candidates": [{"mse": None}, {"actorder": False}, {"percdamp": 0.3}]
+            },
+        )
+
+        def collect(m, data, mse):
+            g = GPTQ(m)
+            g.quantizer.configure(bits=4, perchannel=True, sym=False, mse=mse)
+            g.add_batch(data, None)
+            return g
+
+        trial = collect(deepcopy(layer), fit, config.mse)
+        original_h = trial.H.clone()
+        result = replay_linear(trial, collect(layer, test, None), config, "proj")
+        self.assertTrue(torch.equal(trial.H, original_h))
+        self.assertEqual(len(result["candidates"]), 4)
+        for i, row in enumerate(result["candidates"]):
+            policy = row["policy"]
+            independent = collect(deepcopy(layer), fit, policy["mse"])
+            independent.fasterquant(
+                percdamp=policy["percdamp"], actorder=policy["actorder"]
+            )
+            error = (independent.layer(test) - layer(test)).square().sum() / layer(
+                test
+            ).square().sum()
+            self.assertAlmostEqual(error.item(), row["error"], places=6)
+            if i == result["selected"]:
+                for key in ("scale", "zero", "maxq"):
+                    self.assertTrue(
+                        torch.equal(
+                            getattr(trial.quantizer, key),
+                            getattr(independent.quantizer, key),
+                        )
+                    )
+                self.assertTrue(
+                    torch.equal(trial.layer.weight, independent.layer.weight)
+                )
+        self.assertEqual(
+            result["candidates"][result["selected"]]["error"],
+            min(r["error"] for r in result["candidates"]),
+        )
+
+        bad = collect(layer, fit, None)
+        before = layer.weight.detach().clone()
+        bad.H[0, 0] = float("nan")
+        with self.assertRaisesRegex(ValueError, "energy"):
+            replay_linear(bad, bad, config, "proj")
+        self.assertTrue(torch.equal(before, layer.weight))
+
+    def test_no_signal_keeps_baseline(self):
+        from tico.quantization.algorithm.gemma4_gptq.weight_replay import replay_linear
+
+        g = GPTQ(nn.Linear(8, 4))
+        g.quantizer.configure(bits=4, perchannel=True, sym=False)
+        g.add_batch(torch.randn(1, 12, 8), None)
+        score = GPTQ(g.layer)
+        score.add_batch(torch.zeros(1, 12, 8), None)
+        config = Gemma4GPTQConfig(
+            weight_bits=4, weight_replay={"candidates": [{"actorder": False}]}
+        )
+        self.assertEqual(replay_linear(g, score, config, "proj")["selected"], 0)
+
+
+# ---------------------------------------------------------------------------
 # Stage gate tests
 # ---------------------------------------------------------------------------
 

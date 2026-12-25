@@ -13,6 +13,7 @@
 # limitations under the License.
 
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
@@ -107,6 +108,84 @@ class Gemma4GPTQConfig(GPTQConfig):
     text_layers_attr: str = "model.language_model.layers"
     lm_head_attr: str = "lm_head"
 
+    # Opt-in per-Linear choice among fixed-W4 policies in the text decoder.
+    weight_replay: dict[str, Any] | None = None
+
+    def _validate_weight_replay(self) -> None:
+        options = self.weight_replay
+        if options is None:
+            return
+        if (
+            type(self.weight_bits) is not int
+            or self.weight_bits != 4
+            or self.perchannel is not True
+            or self.groupsize != -1
+            or self.static_groups
+            or not self.quantize_text_layers
+            or any(
+                type(bits) is not int or bits not in (4, 8)
+                for bits in self.weight_bits_overrides.values()
+            )
+        ):
+            raise ValueError(
+                "weight_replay requires per-channel W4 text GPTQ, groupsize=-1 and no static groups"
+            )
+        if not isinstance(options, dict):
+            raise ValueError("weight_replay must be a mapping")
+        holdout = options.get("holdout_batches", 0)
+        if type(holdout) is not int or holdout < 0:
+            raise ValueError("holdout_batches must be a non-negative integer")
+        baseline = dict(percdamp=self.percdamp, actorder=self.actorder, mse=self.mse)
+
+        def check(row: Any) -> None:
+            if not isinstance(row, dict) or row.keys() != baseline.keys():
+                raise ValueError(
+                    "Expected only percdamp, actorder and mse in a W4 policy"
+                )
+            damp = row["percdamp"]
+            if (
+                type(damp) not in (int, float)
+                or not 0 < damp <= 1
+                or type(row["actorder"]) is not bool
+                or row["mse"] not in (None, "mse", "mse_for_gptq")
+            ):
+                raise ValueError(f"Invalid W4 replay policy: {row}")
+
+        check(baseline)
+        if "selected" in options:
+            selected = options["selected"]
+            if (
+                set(options) - {"selected", "holdout_batches"}
+                or not isinstance(selected, dict)
+                or not selected
+                or any(not isinstance(k, str) or not k for k in selected)
+            ):
+                raise ValueError(
+                    "Expected selected full module names and optional holdout_batches"
+                )
+            for policy in selected.values():
+                check(policy)
+            return
+        candidates = options.get("candidates")
+        if (
+            set(options) - {"candidates", "min_improvement", "holdout_batches"}
+            or not isinstance(candidates, list)
+            or not candidates
+        ):
+            raise ValueError("Expected a non-empty weight_replay.candidates list")
+        margin = options.get("min_improvement", 0.0)
+        if type(margin) not in (float, int) or not 0 <= margin < 1:
+            raise ValueError("min_improvement must be in [0, 1)")
+        seen = [baseline]
+        for change in candidates:
+            if not isinstance(change, dict):
+                raise ValueError("Expected a W4 candidate mapping")
+            policy = {**baseline, **change}
+            check(policy)
+            if policy in seen:
+                raise ValueError("Duplicate W4 policy including the stage baseline")
+            seen.append(policy)
+
     @property
     def name(self) -> str:
         return "gemma4_gptq"
@@ -120,6 +199,7 @@ class Gemma4GPTQConfig(GPTQConfig):
             TypeError: If a field has an unexpected type.
         """
         super().validate()
+        self._validate_weight_replay()
 
         # The stage-walking Gemma4 quantizer runs its own vendored GPTQ
         # implementation and never forwards the stabilizer knobs, chunk_size

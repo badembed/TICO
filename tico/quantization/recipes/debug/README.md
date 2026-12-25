@@ -43,6 +43,12 @@ has random weights. Dataset names in the log identify the adapters exercised
 by synthetic rows. No benchmark datasets are downloaded and the scores have
 no model-quality interpretation.
 
+## Weight replay
+
+Run [Weight Replay](../../examples/configs/weight_replay.md) to compare
+fixed W4 settings during Gemma 4 GPTQ. Start a separate observer replay
+study for each selected W0.
+
 ## Observer replay
 
 Prepare the [Gemma4 recipe](../../examples/configs/README.md#gemma4-observer-replay)

@@ -87,6 +87,88 @@ class TestGemma4TextAdapter(unittest.TestCase):
             adapter.export(ctx)
 
     @unittest.skipUnless(has_transformers_for("gemma4"), "Requires Gemma 4")
+    def test_weight_replay_search_and_rebuild(self):
+        import json
+
+        from tico.quantization.recipes.debug.weight_replay import run_weight_replay
+
+        rows = _TextRows({"text": f"= Article {i} ="} for i in range(12))
+        with (
+            tempfile.TemporaryDirectory() as tmp,
+            isolated_rng(),
+            patch(
+                "tico.quantization.evaluation.vlm_eval_utils.load_dataset",
+                return_value=rows,
+            ),
+            patch(
+                "transformers.AutoTokenizer.from_pretrained", return_value=_Tokenizer()
+            ),
+            patch(
+                "transformers.AutoModelForCausalLM.from_pretrained",
+                side_effect=lambda *a, **kw: gemma_model(),
+            ),
+        ):
+            root = Path(tmp)
+            for name in ("laghu", "udgam"):
+                recipe = _CONFIGS / f"{name}_weight_replay.yaml"
+                output = root / name
+
+                def config(*overrides):
+                    cfg = load_recipe_config(recipe, overrides)
+                    cfg["runtime"].update(show_progress=False, print_config=False)
+                    cfg["calibration"]["seq_len"] = 16
+                    cfg["calibration"]["datasets"][0]["n_samples"] = 10
+                    cfg["pipeline"][0]["weight_bits_overrides"] = {
+                        "model.layers.0.self_attn.q_proj": 8
+                    }
+                    return cfg
+
+                cfg = config()
+                run_weight_replay(cfg, output)
+                self.assertNotIn("checkpoint", cfg["pipeline"][0])
+                with self.assertRaises(FileExistsError):
+                    run_weight_replay(cfg, output)
+                study = json.loads((output / "study.json").read_text())
+                base = torch.load(output / "w0.pt", weights_only=True)
+                self.assertEqual(study["w0"], base["id"])
+                self.assertEqual(
+                    set(study["modules"]),
+                    set(base["quantizers"]) - {"model.layers.0.self_attn.q_proj"},
+                )
+                self.assertEqual(
+                    base["quantizers"]["model.layers.0.self_attn.q_proj"][
+                        "maxq"
+                    ].item(),
+                    255,
+                )
+                for path, row in study["modules"].items():
+                    self.assertEqual(base["quantizers"][path]["maxq"].item(), 15)
+                    self.assertEqual((row["fit_samples"], row["score_samples"]), (2, 8))
+                    self.assertEqual(len(row["candidates"]), 6)
+                selected = (output / "selected.json").read_text()
+                cfg = config(f"pipeline.0.weight_replay={selected}")
+                ctx = QuantizationRunner().run(cfg)
+                rebuilt = ctx.require_model()
+                for key, value in rebuilt.state_dict().items():
+                    self.assertTrue(torch.equal(value, base["state_dict"][key]), key)
+                for key, q in rebuilt.quantizers.items():
+                    for field in ("maxq", "scale", "zero"):
+                        self.assertTrue(
+                            torch.equal(
+                                getattr(q, field), base["quantizers"][key][field]
+                            ),
+                            key,
+                        )
+                selected_map = cfg["pipeline"][0]["weight_replay"]["selected"]
+                selected_map.pop(next(iter(selected_map)))
+                with self.assertRaisesRegex(ValueError, "match all"):
+                    QuantizationRunner().run(cfg)
+                cfg = config()
+                cfg["calibration"]["datasets"][0]["n_samples"] = 8
+                with self.assertRaisesRegex(ValueError, "fit batch"):
+                    QuantizationRunner().run(cfg)
+
+    @unittest.skipUnless(has_transformers_for("gemma4"), "Requires Gemma 4")
     def test_laghu_replay_presets(self):
         rows = _TextRows({"text": f"= Article {i} ="} for i in range(12))
         with (
