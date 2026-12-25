@@ -337,6 +337,7 @@ class TestGemma4GPTQConfigValidation(unittest.TestCase):
 
 class TestGemma4WeightReplay(unittest.TestCase):
     def test_fixed_budget_and_policy_validation(self):
+        invalid: dict[str, Any]
         for invalid in (
             {"weight_bits": 8},
             {"groupsize": 16},
@@ -345,9 +346,10 @@ class TestGemma4WeightReplay(unittest.TestCase):
             {"perchannel": False},
         ):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
-                _make_quantizer(
+                config = _make_quantizer(
                     weight_replay={"candidates": [{"actorder": False}]}, **invalid
-                ).config.validate()
+                ).config
+                cast(Gemma4GPTQConfig, config).validate()
         for invalid in (
             {"candidates": [{"weight_bits": 8}]},
             {"candidates": [{"mse": "typo"}]},
@@ -359,7 +361,8 @@ class TestGemma4WeightReplay(unittest.TestCase):
             {"selected": {"wrong": {"mse": None}}},
         ):
             with self.subTest(options=invalid), self.assertRaises(ValueError):
-                _make_quantizer(weight_replay=invalid).config.validate()
+                config = _make_quantizer(weight_replay=invalid).config
+                cast(Gemma4GPTQConfig, config).validate()
 
     def test_replay_matches_independent_gptq_and_direct_output_error(self):
         from copy import deepcopy
